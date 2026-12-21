@@ -1,4 +1,11 @@
 # Changelog
+## v1.8.1
+### Configurable GeoIP update schedule
+- The managed `Country-without-asn.mmdb` is now refreshed every 2 days by default (was 7 days).
+- New settings under Settings → Providers → **Update schedule**: every N hours (`geoip_update_mode: "interval"`, `geoip_update_interval_hours`, 1–8760), weekly on a weekday and time (`"weekly"`, `geoip_update_weekday` 1 = Monday … 7 = Sunday, `geoip_update_time` `HH:MM` local time), or monthly on the Nth weekday (`"monthly"`, `geoip_update_week_of_month` 1–4, 5 = last).
+- A scheduled run that was missed while the computer was off happens on the next check. Failed downloads are still retried after 1 hour.
+- The settings window shows the schedule and the next update time. Custom `geoip_db_path` files are still never updated.
+
 ## v1.8.0
 ### KiroCrew and Claude Code guarded by default
 - The default `process_names` now covers, on both Windows and macOS: Kiro IDE (incl. macOS `Kiro.app` helper processes), Kiro CLI (`kiro-cli`, `kiro-cli-chat`, `kiro-cli-term`, everything under `%LOCALAPPDATA%\Kiro-Cli`), KiroCrew (app and bundled backend under `Program Files\KiroCrew` / `KiroCrew.app`), Claude Code (native installer `~/.local/bin/claude` + `~/.local/share/claude/versions`, older `~/.claude/local` / `~/.claude/bin`, the copy bundled by Claude Desktop, and npm installs running under node), and Claude Desktop (`%LOCALAPPDATA%\AnthropicClaude`, MSIX `WindowsApps\Claude_*`, `Claude.app`).

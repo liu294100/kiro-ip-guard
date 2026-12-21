@@ -35,7 +35,7 @@ Kiro IP Guard 是一个 Windows / macOS 托盘守卫程序。它检查系统代�
   - **Claude Desktop**：Windows `%LOCALAPPDATA%\AnthropicClaude\*` 与 MSIX `WindowsApps\Claude_*`；macOS `Claude.app` 内全部进程。
 - 匹配规则：普通条目按**进程名精确匹配**；含 `/`、`*`、`?` 的条目按可执行文件完整路径通配匹配；`cmdline:<通配>` 只匹配 node / bun 进程的命令行。
 - 并发查询多家来源：SKK IP API、ipwho.is、ipapi.co；单家失败不影响其他结果。
-- 国家/地区默认用本地 GeoIP 数据库（[Loyalsoldier/geoip](https://github.com/Loyalsoldier/geoip) 的 `Country-without-asn.mmdb`）判断，查询不到 1 毫秒，且不把出口 IP 发给第三方；首次运行自动下载，之后每 7 天自动更新。
+- 国家/地区默认用本地 GeoIP 数据库（[Loyalsoldier/geoip](https://github.com/Loyalsoldier/geoip) 的 `Country-without-asn.mmdb`）判断，查询不到 1 毫秒，且不把出口 IP 发给第三方；首次运行自动下载，之后默认每 2 天自动更新，也可改为按任意小时间隔、每周几几点或每月第几个周几几点更新。
 - 本地库缺失或没有该 IP 的记录时，回退到 Net.Coffee GeoIP API；接口也失败时使用 IP 源自身结果。可在“查询源”页切换为“仅在线接口”。
 - 只要任一成功观测的出口不合规就执行终止，可发现按域名分流产生的不同出口。
 - 默认“查询失败不杀进程”，可切换为故障关闭模式。
@@ -129,7 +129,12 @@ python3 -m venv .venv
 | `config_version` | `2` | 配置格式版本；旧版默认 `direct` 会在首次加载时自动迁移为 `auto` |
 | `ip_query_network_mode` | `auto` | `auto` 在系统代理启用时查代理出口，否则走直连/TUN 路由；另两项为手动固定模式 |
 | `geo_lookup_mode` | `local` | `local`：本地 mmdb 优先，缺失或未命中时回退到 `geo_providers`；`api`：只用 `geo_providers` |
-| `geoip_db_path` | `""` | 留空时使用配置目录下自动下载、每 7 天更新的 `Country-without-asn.mmdb`；也可填 Clash/mihomo 的 `Country.mmdb` 等 GeoLite2 兼容文件（自定义文件不会自动更新） |
+| `geoip_db_path` | `""` | 留空时使用配置目录下自动下载、按更新计划刷新的 `Country-without-asn.mmdb`；也可填 Clash/mihomo 的 `Country.mmdb` 等 GeoLite2 兼容文件（自定义文件不会自动更新） |
+| `geoip_update_mode` | `"interval"` | 默认库的更新方式：`interval` 按间隔，`weekly` 每周，`monthly` 每月 |
+| `geoip_update_interval_hours` | `48` | `interval` 模式下文件超过多少小时就更新（48 = 2 天，168 = 7 天），1～8760 |
+| `geoip_update_time` | `"04:00"` | `weekly` / `monthly` 模式的更新时间，`HH:MM`，本机时间 |
+| `geoip_update_weekday` | `5` | `weekly` / `monthly` 模式的星期，1 = 周一 … 7 = 周日 |
+| `geoip_update_week_of_month` | `1` | `monthly` 模式取当月第几个该星期，1～4，`5` 表示最后一个 |
 | `language` | `auto` | `zh-CN`、`en` 或 `auto`（跟随系统语言） |
 | `check_updates` | `true` | 启动后及每 2 小时检查一次 GitHub Releases；失败不影响防护 |
 | `check_interval_seconds` | `1` | 策略检查周期，最小 1 秒；每次都会重新判断是否合规 |

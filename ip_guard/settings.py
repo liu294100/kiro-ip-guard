@@ -30,13 +30,32 @@ from .core import (
     resolve_ip_query_network_mode,
     save_config,
 )
-from .geoip_db import validate_database
+from .geoip_db import (
+    DEFAULT_GEOIP_UPDATE_INTERVAL_HOURS,
+    DEFAULT_GEOIP_UPDATE_TIME,
+    GEOIP_UPDATE_MODES,
+    GeoUpdateSchedule,
+    validate_database,
+)
 from .stun import normalize_stun_server, parse_socks_proxy
 from .resources import apply_tk_window_icon
 from .i18n import SUPPORTED_LANGUAGES, translate
 from .update import ReleaseInfo, can_self_update, check_latest_release
 
 COUNTRY_CODE_PATTERN = re.compile(r"^[A-Za-z]{2}$")
+WEEKDAY_LABELS = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+WEEK_OF_MONTH_LABELS = ("第 1 个", "第 2 个", "第 3 个", "第 4 个", "最后一个")
+
+
+def _choice_index(value: object, labels: tuple[str, ...], translate_label) -> int:
+    """Accept a 1-based number or a (translated) label; return the 1-based index."""
+    text = str(value or "").strip()
+    if text.isdigit():
+        return int(text)
+    for index, label in enumerate(labels, start=1):
+        if text in {label, translate_label(label)}:
+            return index
+    raise ValueError(text)
 
 
 class ScrollableFrame(ttk.Frame):
@@ -114,6 +133,28 @@ def config_from_form(values: Mapping[str, object]) -> GuardConfig:
     geoip_db_path = str(values.get("geoip_db_path", "") or "").strip().strip('"')
     if geoip_db_path and not Path(geoip_db_path).expanduser().is_file():
         raise ValueError(text("GeoIP 数据库文件不存在: {path}", path=geoip_db_path))
+
+    geoip_update_mode = str(values.get("geoip_update_mode", "interval") or "interval").strip().lower()
+    if geoip_update_mode not in GEOIP_UPDATE_MODES:
+        raise ValueError(text("GeoIP 更新方式必须选择按间隔、每周或每月"))
+    try:
+        geoip_interval_hours = int(
+            str(values.get("geoip_update_interval_hours", DEFAULT_GEOIP_UPDATE_INTERVAL_HOURS)).strip()
+        )
+        geoip_weekday = _choice_index(values.get("geoip_update_weekday", 5), WEEKDAY_LABELS, text)
+        geoip_week = _choice_index(values.get("geoip_update_week_of_month", 1), WEEK_OF_MONTH_LABELS, text)
+    except ValueError as exc:
+        raise ValueError(text("GeoIP 更新间隔、星期和周次必须是有效值")) from exc
+    try:
+        geoip_schedule = GeoUpdateSchedule(
+            mode=geoip_update_mode,
+            interval_hours=geoip_interval_hours,
+            time=str(values.get("geoip_update_time", DEFAULT_GEOIP_UPDATE_TIME) or "").strip(),
+            weekday=geoip_weekday,
+            week_of_month=geoip_week,
+        )
+    except ValueError as exc:
+        raise ValueError(text("GeoIP 更新计划无效: {error}", error=exc)) from exc
 
     try:
         interval = int(str(values.get("check_interval_seconds", "")).strip())
@@ -210,6 +251,11 @@ def config_from_form(values: Mapping[str, object]) -> GuardConfig:
         ip_query_network_mode=network_mode,
         geo_lookup_mode=geo_lookup_mode,
         geoip_db_path=geoip_db_path,
+        geoip_update_mode=geoip_schedule.mode,
+        geoip_update_interval_hours=geoip_schedule.interval_hours,
+        geoip_update_time=geoip_schedule.time,
+        geoip_update_weekday=geoip_schedule.weekday,
+        geoip_update_week_of_month=geoip_schedule.week_of_month,
         language=language,
         check_updates=_as_bool(values.get("check_updates", True)),
         auto_install_updates=_as_bool(values.get("auto_install_updates", True)),
@@ -249,6 +295,11 @@ class SettingsWindow:
             "ip_query_network_mode": tk.StringVar(),
             "geo_lookup_mode": tk.StringVar(),
             "geoip_db_path": tk.StringVar(),
+            "geoip_update_mode": tk.StringVar(),
+            "geoip_update_interval_hours": tk.StringVar(),
+            "geoip_update_time": tk.StringVar(),
+            "geoip_update_weekday": tk.StringVar(),
+            "geoip_update_week_of_month": tk.StringVar(),
             "stun_enabled": tk.BooleanVar(),
             "stun_socks_proxy": tk.StringVar(),
             "language": tk.StringVar(),
@@ -774,7 +825,7 @@ class SettingsWindow:
         ttk.Label(
             frame,
             text=self._t(
-                "留空即使用默认位置：{path}。默认文件为 Loyalsoldier/geoip 的 Country-without-asn.mmdb，自动下载并每 7 天更新；也可选择 Clash/mihomo 的 Country.mmdb 等 GeoLite2 兼容文件（自定义文件不会自动更新）",
+                "留空即使用默认位置：{path}。默认文件为 Loyalsoldier/geoip 的 Country-without-asn.mmdb，自动下载并按下方计划更新（默认每 2 天）；也可选择 Clash/mihomo 的 Country.mmdb 等 GeoLite2 兼容文件（自定义文件不会自动更新）",
                 path=self.geo_lookup.local_db.managed_path,
             ),
             wraplength=760,
@@ -784,6 +835,102 @@ class SettingsWindow:
             row=5, column=0, columnspan=3, sticky="w", pady=(6, 0)
         )
         self.vars["geoip_db_path"].trace_add("write", lambda *_: self._refresh_geoip_status())
+        self._build_geoip_schedule(frame, 6)
+
+    def _build_geoip_schedule(self, frame: ttk.Frame, row: int) -> None:
+        ttk.Label(frame, text=self._t("自动更新计划")).grid(
+            row=row, column=0, sticky="nw", padx=(0, 12), pady=(10, 0)
+        )
+        box = ttk.Frame(frame)
+        box.grid(row=row, column=1, columnspan=2, sticky="w", pady=(10, 0))
+        mode = self.vars["geoip_update_mode"]
+
+        ttk.Radiobutton(box, text=self._t("按间隔"), value="interval", variable=mode).grid(row=0, column=0, sticky="w")
+        ttk.Label(box, text=self._t("每")).grid(row=0, column=1, sticky="e", padx=(8, 4))
+        self.geoip_interval_entry = ttk.Spinbox(
+            box, from_=1, to=8760, width=7, textvariable=self.vars["geoip_update_interval_hours"]
+        )
+        self.geoip_interval_entry.grid(row=0, column=2, sticky="w")
+        ttk.Label(box, text=self._t("小时（48 = 2 天，168 = 7 天）")).grid(row=0, column=3, columnspan=3, sticky="w", padx=(4, 0))
+
+        ttk.Radiobutton(box, text=self._t("每周"), value="weekly", variable=mode).grid(row=1, column=0, sticky="w", pady=(4, 0))
+        ttk.Radiobutton(box, text=self._t("每月"), value="monthly", variable=mode).grid(row=2, column=0, sticky="w", pady=(4, 0))
+        self.geoip_week_combo = ttk.Combobox(
+            box,
+            width=8,
+            state="readonly",
+            values=[self._t(label) for label in WEEK_OF_MONTH_LABELS],
+            textvariable=self.vars["geoip_update_week_of_month"],
+        )
+        self.geoip_week_combo.grid(row=2, column=1, sticky="w", padx=(8, 4), pady=(4, 0))
+        self.geoip_weekday_combo = ttk.Combobox(
+            box,
+            width=6,
+            state="readonly",
+            values=[self._t(label) for label in WEEKDAY_LABELS],
+            textvariable=self.vars["geoip_update_weekday"],
+        )
+        self.geoip_weekday_combo.grid(row=1, column=2, rowspan=2, sticky="w", pady=(4, 0))
+        ttk.Label(box, text=self._t("时间")).grid(row=1, column=3, rowspan=2, sticky="e", padx=(8, 4))
+        self.geoip_time_entry = ttk.Entry(box, width=7, textvariable=self.vars["geoip_update_time"])
+        self.geoip_time_entry.grid(row=1, column=4, rowspan=2, sticky="w")
+        ttk.Label(box, text=self._t("（HH:MM，本机时间）")).grid(row=1, column=5, rowspan=2, sticky="w", padx=(4, 0))
+
+        self.geoip_schedule_status = tk.StringVar()
+        ttk.Label(frame, textvariable=self.geoip_schedule_status, foreground="#555555", wraplength=760).grid(
+            row=row + 1, column=0, columnspan=3, sticky="w", pady=(6, 0)
+        )
+        for key in (
+            "geoip_update_mode",
+            "geoip_update_interval_hours",
+            "geoip_update_time",
+            "geoip_update_weekday",
+            "geoip_update_week_of_month",
+        ):
+            self.vars[key].trace_add("write", lambda *_: self._refresh_geoip_schedule())
+
+    def _form_geoip_schedule(self) -> GeoUpdateSchedule:
+        return GeoUpdateSchedule(
+            mode=str(self.vars["geoip_update_mode"].get() or "interval"),
+            interval_hours=int(str(self.vars["geoip_update_interval_hours"].get()).strip()),
+            time=str(self.vars["geoip_update_time"].get()),
+            weekday=_choice_index(self.vars["geoip_update_weekday"].get(), WEEKDAY_LABELS, self._t),
+            week_of_month=_choice_index(self.vars["geoip_update_week_of_month"].get(), WEEK_OF_MONTH_LABELS, self._t),
+        )
+
+    def _refresh_geoip_schedule(self) -> None:
+        if not hasattr(self, "geoip_schedule_status"):
+            return
+        mode = str(self.vars["geoip_update_mode"].get() or "interval")
+        self.geoip_interval_entry.configure(state="normal" if mode == "interval" else "disabled")
+        self.geoip_weekday_combo.configure(state="disabled" if mode == "interval" else "readonly")
+        self.geoip_time_entry.configure(state="disabled" if mode == "interval" else "normal")
+        self.geoip_week_combo.configure(state="readonly" if mode == "monthly" else "disabled")
+        try:
+            schedule = self._form_geoip_schedule()
+        except (TypeError, ValueError) as exc:
+            self.geoip_schedule_status.set(self._t("更新计划无效：{error}", error=exc))
+            return
+        now = datetime.now()
+        file_time = None
+        path = self.geo_lookup.local_db.managed_path
+        try:
+            file_time = datetime.fromtimestamp(path.stat().st_mtime)
+        except OSError:
+            pass
+        if file_time is None:
+            upcoming = self._t("文件不存在，下次检查时立即下载")
+        elif schedule.is_due(file_time.timestamp()):
+            upcoming = self._t("已到期，下次检查时更新")
+        else:
+            upcoming = schedule.next_due(now, file_time).strftime("%Y-%m-%d %H:%M")
+        self.geoip_schedule_status.set(
+            self._t(
+                "更新计划：{plan}；下次更新：{next}（仅对默认位置的文件生效）",
+                plan=schedule.describe(self._t),
+                next=upcoming,
+            )
+        )
 
     def _geoip_status_text(self, custom_path: str) -> str:
         status = self.geo_lookup.local_db.status(custom_path)
@@ -967,12 +1114,17 @@ class SettingsWindow:
                 variable.set(bool(value))
             elif isinstance(value, list):
                 variable.set(", ".join(value))
+            elif key == "geoip_update_weekday":
+                variable.set(self._t(WEEKDAY_LABELS[int(value) - 1]))
+            elif key == "geoip_update_week_of_month":
+                variable.set(self._t(WEEK_OF_MONTH_LABELS[int(value) - 1]))
             else:
                 variable.set(str(value))
         for key, text in self.text_fields.items():
             text.delete("1.0", "end")
             text.insert("1.0", "\n".join(str(value) for value in values[key]))
         self._sync_stun_listbox(list(values["stun_active_servers"]))
+        self._refresh_geoip_schedule()
 
     def _form_values(self) -> dict[str, object]:
         values = {key: variable.get() for key, variable in self.vars.items()}

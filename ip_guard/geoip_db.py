@@ -14,7 +14,8 @@ import os
 import threading
 import time
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -27,13 +28,144 @@ LOCAL_GEOIP_URLS = (
     "https://raw.githubusercontent.com/Loyalsoldier/geoip/release/Country-without-asn.mmdb",
     "https://cdn.jsdelivr.net/gh/Loyalsoldier/geoip@release/Country-without-asn.mmdb",
 )
-# Upstream rebuilds weekly; refresh a managed copy once it is older than this.
-LOCAL_GEOIP_MAX_AGE_SECONDS = 7 * 24 * 3600
+# Default refresh interval for the managed copy (see GeoUpdateSchedule).
+LOCAL_GEOIP_MAX_AGE_SECONDS = 2 * 24 * 3600
 # After a failed download, wait before trying again so a 1-second check loop
 # does not hammer the mirrors while offline.
 LOCAL_GEOIP_RETRY_SECONDS = 3600
 LOCAL_GEOIP_DOWNLOAD_TIMEOUT = 120
 _VALIDATION_IP = "8.8.8.8"
+
+GEOIP_UPDATE_MODES = ("interval", "weekly", "monthly")
+DEFAULT_GEOIP_UPDATE_INTERVAL_HOURS = 48
+DEFAULT_GEOIP_UPDATE_TIME = "04:00"
+# 1 = Monday ... 7 = Sunday (ISO weekday).
+DEFAULT_GEOIP_UPDATE_WEEKDAY = 5
+# 1..4 = first..fourth occurrence of the weekday in the month, 5 = last.
+DEFAULT_GEOIP_UPDATE_WEEK_OF_MONTH = 1
+
+
+def parse_update_time(value: str) -> tuple[int, int]:
+    text = str(value or "").strip().replace("：", ":")
+    hour_text, sep, minute_text = text.partition(":")
+    if not sep or not hour_text.strip().isdigit() or not minute_text.strip().isdigit():
+        raise ValueError(f"更新时间必须是 HH:MM 格式: {value}")
+    hour, minute = int(hour_text), int(minute_text)
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        raise ValueError(f"更新时间必须是 HH:MM 格式: {value}")
+    return hour, minute
+
+
+@dataclass(frozen=True)
+class GeoUpdateSchedule:
+    """When the managed GeoIP file is refreshed.
+
+    - ``interval``: when the file is older than ``interval_hours``.
+    - ``weekly``: every ``weekday`` (1 = Monday ... 7 = Sunday) at ``time``.
+    - ``monthly``: the ``week_of_month``-th ``weekday`` of each month at
+      ``time`` (``week_of_month`` 5 means the last one).
+
+    Scheduled modes use local time. A refresh is due when the file was written
+    before the most recent scheduled moment, so a run missed while the
+    computer was off happens on the next check.
+    """
+
+    mode: str = "interval"
+    interval_hours: int = DEFAULT_GEOIP_UPDATE_INTERVAL_HOURS
+    time: str = DEFAULT_GEOIP_UPDATE_TIME
+    weekday: int = DEFAULT_GEOIP_UPDATE_WEEKDAY
+    week_of_month: int = DEFAULT_GEOIP_UPDATE_WEEK_OF_MONTH
+    _clock: tuple[int, int] = field(default=(4, 0), init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        mode = str(self.mode or "interval").strip().lower()
+        if mode not in GEOIP_UPDATE_MODES:
+            raise ValueError(f"geoip_update_mode 必须是 interval、weekly 或 monthly，当前值: {self.mode}")
+        interval = int(self.interval_hours)
+        if not 1 <= interval <= 24 * 365:
+            raise ValueError("GeoIP 更新间隔必须在 1～8760 小时之间")
+        weekday = int(self.weekday)
+        if not 1 <= weekday <= 7:
+            raise ValueError("GeoIP 更新星期必须在 1（周一）～7（周日）之间")
+        week = int(self.week_of_month)
+        if not 1 <= week <= 5:
+            raise ValueError("GeoIP 更新周次必须在 1～5 之间（5 表示最后一周）")
+        hour, minute = parse_update_time(self.time)
+        object.__setattr__(self, "mode", mode)
+        object.__setattr__(self, "interval_hours", interval)
+        object.__setattr__(self, "weekday", weekday)
+        object.__setattr__(self, "week_of_month", week)
+        object.__setattr__(self, "time", f"{hour:02d}:{minute:02d}")
+        object.__setattr__(self, "_clock", (hour, minute))
+
+    def last_due(self, now: datetime) -> datetime | None:
+        """Most recent scheduled moment at or before ``now`` (None for interval mode)."""
+        if self.mode == "weekly":
+            hour, minute = self._clock
+            candidate = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+            candidate -= timedelta(days=(now.isoweekday() - self.weekday) % 7)
+            if candidate > now:
+                candidate -= timedelta(days=7)
+            return candidate
+        if self.mode == "monthly":
+            year, month = now.year, now.month
+            for _ in range(3):
+                candidate = self._monthly_moment(year, month)
+                if candidate <= now:
+                    return candidate
+                year, month = (year - 1, 12) if month == 1 else (year, month - 1)
+        return None
+
+    def next_due(self, now: datetime, file_time: datetime | None = None) -> datetime:
+        """Next refresh moment after ``now`` (or after ``file_time`` for interval mode)."""
+        if self.mode == "interval":
+            base = file_time or now
+            return base + timedelta(hours=self.interval_hours)
+        if self.mode == "weekly":
+            return self.last_due(now) + timedelta(days=7)  # type: ignore[operator]
+        year, month = now.year, now.month
+        for _ in range(3):
+            candidate = self._monthly_moment(year, month)
+            if candidate > now:
+                return candidate
+            year, month = (year + 1, 1) if month == 12 else (year, month + 1)
+        return candidate
+
+    def is_due(self, file_mtime: float | None, now_epoch: float | None = None) -> bool:
+        if file_mtime is None:
+            return True
+        now_epoch = time.time() if now_epoch is None else now_epoch
+        if self.mode == "interval":
+            return now_epoch - file_mtime >= self.interval_hours * 3600
+        moment = self.last_due(datetime.fromtimestamp(now_epoch))
+        return moment is not None and file_mtime < moment.timestamp()
+
+    def _monthly_moment(self, year: int, month: int) -> datetime:
+        hour, minute = self._clock
+        first = datetime(year, month, 1, hour, minute)
+        offset = (self.weekday - first.isoweekday()) % 7
+        day = first + timedelta(days=offset)
+        if self.week_of_month < 5:
+            return day + timedelta(weeks=self.week_of_month - 1)
+        while (day + timedelta(weeks=1)).month == month:
+            day += timedelta(weeks=1)
+        return day
+
+    def describe(self, language_text: Callable[..., str] | None = None) -> str:
+        text = language_text or (lambda message, **params: message.format(**params))
+        names = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+        weekday = text(names[self.weekday - 1])
+        if self.mode == "weekly":
+            return text("每周 {weekday} {time}", weekday=weekday, time=self.time)
+        if self.mode == "monthly":
+            week = text("最后一个") if self.week_of_month == 5 else text("第 {n} 个", n=self.week_of_month)
+            return text("每月 {week} {weekday} {time}", week=week, weekday=weekday, time=self.time)
+        if self.interval_hours % 24 == 0:
+            return text("每 {days} 天", days=self.interval_hours // 24)
+        return text("每 {hours} 小时", hours=self.interval_hours)
+
+
+DEFAULT_GEO_UPDATE_SCHEDULE = GeoUpdateSchedule()
 
 
 @dataclass(frozen=True)
@@ -114,12 +246,17 @@ class LocalGeoDatabase:
         custom = str(custom_path or "").strip()
         return Path(os.path.expandvars(os.path.expanduser(custom))) if custom else self.managed_path
 
-    def lookup(self, ip: str, custom_path: str = "") -> tuple[str, str, Path] | None:
+    def lookup(
+        self,
+        ip: str,
+        custom_path: str = "",
+        schedule: GeoUpdateSchedule = DEFAULT_GEO_UPDATE_SCHEDULE,
+    ) -> tuple[str, str, Path] | None:
         """Look up a country locally. Returns None when no usable record exists."""
         path = self.resolve_path(custom_path)
         managed = not str(custom_path or "").strip()
         if managed:
-            self._schedule_update_if_needed(path)
+            self._schedule_update_if_needed(path, schedule)
         reader = self._get_reader(path)
         if reader is None:
             return None
@@ -196,12 +333,14 @@ class LocalGeoDatabase:
         if expected and expected != digest.hexdigest():
             raise ValueError("SHA-256 校验失败")
 
-    def _schedule_update_if_needed(self, path: Path) -> None:
+    def _schedule_update_if_needed(
+        self, path: Path, schedule: GeoUpdateSchedule = DEFAULT_GEO_UPDATE_SCHEDULE
+    ) -> None:
         try:
-            age = time.time() - path.stat().st_mtime
+            mtime: float | None = path.stat().st_mtime
         except OSError:
-            age = float("inf")
-        if age < LOCAL_GEOIP_MAX_AGE_SECONDS:
+            mtime = None
+        if not schedule.is_due(mtime):
             return
         now = time.monotonic()
         with self._lock:

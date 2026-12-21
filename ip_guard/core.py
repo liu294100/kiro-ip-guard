@@ -19,7 +19,15 @@ from urllib.parse import urlparse
 
 import psutil
 
-from .geoip_db import LocalGeoDatabase
+from .geoip_db import (
+    DEFAULT_GEOIP_UPDATE_INTERVAL_HOURS,
+    DEFAULT_GEOIP_UPDATE_TIME,
+    DEFAULT_GEOIP_UPDATE_WEEK_OF_MONTH,
+    DEFAULT_GEOIP_UPDATE_WEEKDAY,
+    GEOIP_UPDATE_MODES,  # noqa: F401  re-exported for the settings window
+    GeoUpdateSchedule,
+    LocalGeoDatabase,
+)
 from .i18n import SUPPORTED_LANGUAGES, effective_language, translate
 from .stun import (
     format_host_port,
@@ -191,6 +199,14 @@ class GuardConfig:
     ip_query_network_mode: str = "auto"
     geo_lookup_mode: str = "local"
     geoip_db_path: str = ""
+    # Refresh of the managed GeoIP file: "interval" (every N hours, default 48),
+    # "weekly" (weekday 1-7 at HH:MM) or "monthly" (Nth weekday at HH:MM,
+    # week_of_month 5 = last). Ignored for a custom geoip_db_path.
+    geoip_update_mode: str = "interval"
+    geoip_update_interval_hours: int = DEFAULT_GEOIP_UPDATE_INTERVAL_HOURS
+    geoip_update_time: str = DEFAULT_GEOIP_UPDATE_TIME
+    geoip_update_weekday: int = DEFAULT_GEOIP_UPDATE_WEEKDAY
+    geoip_update_week_of_month: int = DEFAULT_GEOIP_UPDATE_WEEK_OF_MONTH
     language: str = "auto"
     check_updates: bool = True
     auto_install_updates: bool = True
@@ -221,6 +237,20 @@ class GuardConfig:
     stun_active_servers: list[str] = field(default_factory=lambda: list(DEFAULT_STUN_SERVERS))
     # Optional SOCKS5 endpoint for STUN in proxy mode; blank uses the system proxy port.
     stun_socks_proxy: str = ""
+
+    def geoip_update_schedule(self) -> GeoUpdateSchedule:
+        try:
+            return GeoUpdateSchedule(
+                mode=str(self.geoip_update_mode or "interval"),
+                interval_hours=int(self.geoip_update_interval_hours),
+                time=str(self.geoip_update_time or DEFAULT_GEOIP_UPDATE_TIME),
+                weekday=int(self.geoip_update_weekday),
+                week_of_month=int(self.geoip_update_week_of_month),
+            )
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                translate(self.language, "GeoIP 更新计划无效: {error}", error=exc)
+            ) from exc
 
     def normalized(self) -> "GuardConfig":
         self.config_version = max(CONFIG_VERSION, int(self.config_version))
@@ -257,6 +287,12 @@ class GuardConfig:
                 )
             )
         self.geoip_db_path = str(self.geoip_db_path or "").strip()
+        schedule = self.geoip_update_schedule()
+        self.geoip_update_mode = schedule.mode
+        self.geoip_update_interval_hours = schedule.interval_hours
+        self.geoip_update_time = schedule.time
+        self.geoip_update_weekday = schedule.weekday
+        self.geoip_update_week_of_month = schedule.week_of_month
         self.check_updates = bool(self.check_updates)
         self.auto_install_updates = bool(self.auto_install_updates)
         self.check_interval_seconds = max(1, int(self.check_interval_seconds))
@@ -699,7 +735,9 @@ class GeoLookup:
         return geo_by_ip
 
     def _lookup_local_geo(self, ip: str, config: GuardConfig) -> IpInfo | None:
-        found = self.local_db.lookup(ip, config.geoip_db_path)
+        found = self.local_db.lookup(
+            ip, config.geoip_db_path, config.geoip_update_schedule()
+        )
         if found is None:
             return None
         code, name, path = found
