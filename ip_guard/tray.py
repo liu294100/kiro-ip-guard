@@ -17,6 +17,7 @@ from .core import CheckResult, GuardService
 from .i18n import translate
 from .resources import icon_path
 from .update import (
+    SETTINGS_EXIT_RESTART_FOR_UPDATE,
     ReleaseInfo,
     can_self_update,
     check_latest_release,
@@ -147,23 +148,32 @@ class TrayApplication:
             daemon=True,
         ).start()
 
-    def _open_settings(self, icon: pystray.Icon, item: MenuItem) -> None:
+    def _open_settings(self, icon: pystray.Icon | None = None, item: MenuItem | None = None, install_update: bool = False) -> bool:
         if not self._settings_lock.acquire(blocking=False):
-            self._notify(self._t("设置窗口已经打开"), "Kiro IP Guard")
-            return
+            self._notify(
+                self._t("设置窗口已经打开，可在“启动与更新”页点击“立即更新”。")
+                if install_update
+                else self._t("设置窗口已经打开"),
+                "Kiro IP Guard",
+            )
+            return False
+        extra = ["--install-update"] if install_update else ["--settings"]
 
         def worker() -> None:
             try:
                 if getattr(sys, "frozen", False):
-                    command = [sys.executable, "--settings", "--config", str(self.service.config_path)]
+                    command = [sys.executable, *extra, "--config", str(self.service.config_path)]
                     working_directory = None
                 else:
-                    command = [sys.executable, "-m", "ip_guard", "--settings", "--config", str(self.service.config_path)]
+                    command = [sys.executable, "-m", "ip_guard", *extra, "--config", str(self.service.config_path)]
                     working_directory = str(Path(__file__).resolve().parents[1])
                 process = subprocess.Popen(command, cwd=working_directory)
                 self._settings_process = process
                 returncode = process.wait()
                 self._settings_process = None
+                if returncode == SETTINGS_EXIT_RESTART_FOR_UPDATE:
+                    self._restart_after_settings_update()
+                    return
                 if returncode == 0 and not self._installing:
                     self.service.reload_config()
                     self._notify(self._t("设置窗口已关闭，配置已应用"), "Kiro IP Guard")
@@ -177,6 +187,23 @@ class TrayApplication:
                     LOG.debug("Tray menu update failed", exc_info=True)
 
         threading.Thread(target=worker, name="settings-launcher", daemon=True).start()
+        return True
+
+    def _restart_after_settings_update(self) -> None:
+        """The settings window replaced the executable; start it and exit this process."""
+        target = Path(sys.executable).resolve() if getattr(sys, "frozen", False) else None
+        self._installing = True
+        self._update_stop_event.set()
+        self.service.stop()
+        if target is not None:
+            from .update import _current_target  # the .app bundle on macOS
+
+            try:
+                launch_installed(_current_target() or target, arguments=[])
+            except Exception as exc:
+                LOG.warning("Could not start the updated build: %s", exc)
+                self._notify(self._t("新版本已安装，但无法自动启动：{error}。请手动重新打开程序。", error=exc), "Kiro IP Guard")
+        self.icon.stop()
 
     def _reload(self, icon: pystray.Icon, item: MenuItem) -> None:
         try:
@@ -271,12 +298,18 @@ class TrayApplication:
         if release is None:
             return
         if self._self_update_supported:
-            self._start_install(release)
+            # Manual install: show the settings window with a progress bar.
+            if not self._open_settings(install_update=True):
+                return
         else:
             webbrowser.open(release.html_url)
 
     def _start_install(self, release: ReleaseInfo) -> None:
         if self._installing:
+            return
+        # Automatic install also shows progress in the settings window; fall
+        # back to a silent install if that window cannot be opened.
+        if self._open_settings(install_update=True):
             return
         self._installing = True
         threading.Thread(

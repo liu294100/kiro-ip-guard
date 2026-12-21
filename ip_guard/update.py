@@ -31,6 +31,10 @@ MAX_DOWNLOAD_BYTES = 300 * 1024 * 1024
 _VERSION_PATTERN = re.compile(r"^v?(\d+(?:\.\d+)*)$")
 _OLD_SUFFIX = ".old"
 _NEW_SUFFIX = ".new"
+# Exit code of the settings window after it installed an update itself; the
+# tray process then restarts into the new build.
+SETTINGS_EXIT_RESTART_FOR_UPDATE = 10
+ByteProgress = Callable[[int, int], None]
 
 
 @dataclass(frozen=True)
@@ -147,7 +151,13 @@ def can_self_update() -> bool:
     return os.access(target.parent, os.W_OK)
 
 
-def _download(url: str, destination: Path, user_agent: str, timeout: int) -> None:
+def _download(
+    url: str,
+    destination: Path,
+    user_agent: str,
+    timeout: int,
+    on_bytes: ByteProgress | None = None,
+) -> None:
     request = urllib.request.Request(url, headers={"User-Agent": user_agent})
     try:
         with urllib.request.urlopen(request, timeout=timeout, context=_ssl_context()) as response:
@@ -157,6 +167,8 @@ def _download(url: str, destination: Path, user_agent: str, timeout: int) -> Non
             if declared > MAX_DOWNLOAD_BYTES:
                 raise RuntimeError("Release asset is too large")
             received = 0
+            if on_bytes is not None:
+                on_bytes(0, declared)
             with destination.open("wb") as stream:
                 while True:
                     chunk = response.read(256 * 1024)
@@ -166,6 +178,8 @@ def _download(url: str, destination: Path, user_agent: str, timeout: int) -> Non
                     if received > MAX_DOWNLOAD_BYTES:
                         raise RuntimeError("Release asset is too large")
                     stream.write(chunk)
+                    if on_bytes is not None:
+                        on_bytes(received, declared)
     except urllib.error.HTTPError as exc:
         raise RuntimeError(f"{url}: HTTP {exc.code}") from exc
     except (OSError, urllib.error.URLError) as exc:
@@ -255,10 +269,14 @@ def install_release(
     current_version: str,
     progress: Callable[[str], None] | None = None,
     timeout: int = 60,
+    on_bytes: ByteProgress | None = None,
 ) -> Path:
     """Download, verify and install a release over the running packaged build.
 
     Returns the installed executable or app bundle. The caller must restart.
+    ``progress`` receives the stage names download / verify / install;
+    ``on_bytes`` receives (received, total) while the package downloads
+    (total is 0 when the server sends no Content-Length).
     """
     target = _current_target()
     if target is None or not can_self_update():
@@ -278,7 +296,7 @@ def install_release(
         report("download")
         _download(f"{base_url}/{CHECKSUM_ASSET}", checksums_path, user_agent, timeout)
         expected = _expected_sha256(checksums_path.read_text(encoding="utf-8", errors="replace"), asset)
-        _download(f"{base_url}/{quote(asset)}", archive_path, user_agent, timeout)
+        _download(f"{base_url}/{quote(asset)}", archive_path, user_agent, timeout, on_bytes)
         report("verify")
         actual = _sha256(archive_path)
         if actual != expected:

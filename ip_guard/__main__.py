@@ -18,6 +18,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--once", action="store_true", help=text("检查一次、执行策略并退出"))
     parser.add_argument("--check-only", action="store_true", help=text("检查一次但不终止进程"))
     parser.add_argument("--settings", action="store_true", help=text("打开图形化设置窗口"))
+    parser.add_argument("--install-update", action="store_true", help=text("打开设置窗口并显示进度安装最新版本"))
     parser.add_argument("--install-autostart", action="store_true", help=text("安装当前程序的用户级开机自启"))
     parser.add_argument("--remove-autostart", action="store_true", help=text("删除用户级开机自启"))
     return parser
@@ -47,12 +48,12 @@ def main() -> int:
         destination = remove_autostart()
         print(f"已删除开机自启: {destination}")
         return 0
-    if args.settings:
+    if args.settings or args.install_update:
         try:
             from .settings import run_settings
         except ImportError as exc:
             raise SystemExit(f"图形界面不可用，请确认 Python 包含 Tkinter：{exc}") from exc
-        return run_settings(config_path)
+        return run_settings(config_path, install_update=args.install_update)
 
     service = GuardService(config_path)
     if args.once or args.check_only:

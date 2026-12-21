@@ -1,4 +1,12 @@
 # Changelog
+## v1.8.3
+### Update button and progress bar
+- Settings → Startup and updates has a new **Update now** button next to **Check for updates**. After a check finds a new version, the button installs it directly from the settings window.
+- Installing shows a progress bar with percentage, downloaded / total MB, speed and estimated time left, then the verify and install stages. The window cannot be closed while an update is installing, and a failed update can be retried.
+- Automatic updates and the tray menu's **Install update** now open the same window and show the same progress, instead of installing silently in the background. If the window cannot be opened, the previous silent install is used.
+- When the installation finishes, the window closes and the tray restarts into the new version.
+- New command-line option `--install-update` opens the settings window and installs the latest version with progress.
+
 ## v1.8.2
 ### Automatic update fixes
 - The first update check now runs about 20 seconds after start, and then every 30 minutes (was every 2 hours). A newly published release reaches running installs much sooner.

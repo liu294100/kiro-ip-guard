@@ -3,6 +3,7 @@ from __future__ import annotations
 import ipaddress
 import re
 import threading
+import time
 import tkinter as tk
 import webbrowser
 from dataclasses import asdict
@@ -40,7 +41,13 @@ from .geoip_db import (
 from .stun import normalize_stun_server, parse_socks_proxy
 from .resources import apply_tk_window_icon
 from .i18n import SUPPORTED_LANGUAGES, translate
-from .update import ReleaseInfo, can_self_update, check_latest_release
+from .update import (
+    SETTINGS_EXIT_RESTART_FOR_UPDATE,
+    ReleaseInfo,
+    can_self_update,
+    check_latest_release,
+    install_release,
+)
 
 COUNTRY_CODE_PATTERN = re.compile(r"^[A-Za-z]{2}$")
 WEEKDAY_LABELS = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
@@ -286,6 +293,8 @@ class SettingsWindow:
         self.config_path = config_path
         self.language = config.language
         self.testing = False
+        self.exit_code = 0
+        self.installing_update = False
         self.checking_updates = False
         self.updating_geoip = False
         self.geo_lookup = GeoLookup(config_path.parent)
@@ -338,7 +347,7 @@ class SettingsWindow:
         self._load_into_form(config)
         self._refresh_autostart_status()
         self._refresh_geoip_status()
-        root.protocol("WM_DELETE_WINDOW", root.destroy)
+        root.protocol("WM_DELETE_WINDOW", self._on_close_request)
 
     def _t(self, text: str, **values: object) -> str:
         return translate(self.language, text, **values)
@@ -402,6 +411,7 @@ class SettingsWindow:
         results = ttk.Frame(notebook, padding=14)
         notebook.add(basic_page, text=self._t("策略与监控"))
         notebook.add(startup, text=self._t("启动与更新"))
+        self._notebook, self._startup_tab = notebook, startup
         notebook.add(advanced_page, text=self._t("查询源"))
         notebook.add(results, text=self._t("检测结果"))
         basic_scroller = ScrollableFrame(basic_page)
@@ -421,7 +431,7 @@ class SettingsWindow:
         buttons = ttk.Frame(outer)
         buttons.grid(row=5, column=0, sticky="ew", pady=(10, 0))
         ttk.Button(buttons, text=self._t("恢复默认值"), command=self._reset_defaults).pack(side="left")
-        ttk.Button(buttons, text=self._t("取消"), command=self.root.destroy).pack(side="right")
+        ttk.Button(buttons, text=self._t("取消"), command=self._on_close_request).pack(side="right")
         ttk.Button(buttons, text=self._t("保存并关闭"), command=lambda: self._save(True)).pack(
             side="right", padx=8
         )
@@ -574,7 +584,7 @@ class SettingsWindow:
         update_frame.pack(fill="x")
         ttk.Checkbutton(
             update_frame,
-            text=self._t("启动后自动检查 GitHub Releases；持续运行时每 2 小时检查一次"),
+            text=self._t("启动后自动检查 GitHub Releases；持续运行时每 30 分钟检查一次"),
             variable=self.vars["check_updates"],
         ).pack(anchor="w")
         ttk.Checkbutton(
@@ -584,23 +594,51 @@ class SettingsWindow:
         ).pack(anchor="w", pady=(6, 0))
         update_actions = ttk.Frame(update_frame)
         update_actions.pack(fill="x", pady=(10, 0))
-        ttk.Button(
+        self.check_update_button = ttk.Button(
             update_actions,
             text=self._t("检查更新"),
             command=self._check_for_updates,
-        ).pack(side="left")
+        )
+        self.check_update_button.pack(side="left")
+        self.install_update_button = ttk.Button(
+            update_actions,
+            text=self._t("立即更新"),
+            command=self._install_update,
+            state="disabled",
+        )
+        self.install_update_button.pack(side="left", padx=(8, 0))
         ttk.Label(
             update_actions,
             text=self._t("当前版本：v{version}", version=__version__),
         ).pack(side="left", padx=(12, 0))
+        self.update_progress_value = tk.DoubleVar(value=0.0)
+        self.update_progress = ttk.Progressbar(
+            update_frame, orient="horizontal", mode="determinate", maximum=100.0,
+            variable=self.update_progress_value,
+        )
+        self.update_progress_text = tk.StringVar(value="")
+        self.update_progress_label = ttk.Label(update_frame, textvariable=self.update_progress_text, foreground="#555555")
         ttk.Label(update_frame, textvariable=self.update_status, foreground="#555555").pack(
             anchor="w", pady=(8, 0)
         )
+        self._update_frame = update_frame
+        self._available_release: ReleaseInfo | None = None
+        self.installing_update = False
+
+    def _show_update_progress(self, visible: bool) -> None:
+        if visible:
+            self.update_progress.pack(fill="x", pady=(8, 0))
+            self.update_progress_label.pack(anchor="w", pady=(4, 0))
+        else:
+            self.update_progress.pack_forget()
+            self.update_progress_label.pack_forget()
 
     def _check_for_updates(self) -> None:
-        if self.checking_updates:
+        if self.checking_updates or self.installing_update:
             return
         self.checking_updates = True
+        self.check_update_button.configure(state="disabled")
+        self.install_update_button.configure(state="disabled")
         self.update_status.set(self._t("正在检查 GitHub Releases……"))
 
         def worker() -> None:
@@ -623,30 +661,168 @@ class SettingsWindow:
         error: Exception | None,
     ) -> None:
         self.checking_updates = False
+        self.check_update_button.configure(state="normal")
         if error is not None:
             self.update_status.set(self._t("检查更新失败：{error}", error=error))
             return
         if release is None:
+            self._available_release = None
             self.update_status.set(self._t("当前已是最新版本 v{version}。", version=__version__))
             return
-        self.update_status.set(self._t("发现新版本 v{version}。", version=release.version))
+        self._available_release = release
         if can_self_update():
-            # The tray process owns the running executable, so it performs the
-            # replacement and restart; this window only points the user there.
+            self.install_update_button.configure(
+                state="normal", text=self._t("立即更新到 v{version}", version=release.version)
+            )
+            self.update_status.set(
+                self._t("发现新版本 v{version}，点击“立即更新”下载并安装，完成后自动重启。", version=release.version)
+            )
+        else:
+            self.install_update_button.configure(
+                state="normal", text=self._t("打开下载页 v{version}", version=release.version)
+            )
+            self.update_status.set(
+                self._t("发现新版本 v{version}。当前是源码运行或目录不可写，请从下载页手动更新。", version=release.version)
+            )
+
+    def _install_update(self) -> None:
+        release = self._available_release
+        if release is None or self.installing_update:
+            return
+        if not can_self_update():
+            webbrowser.open(release.html_url)
+            return
+        self.installing_update = True
+        self.check_update_button.configure(state="disabled")
+        self.install_update_button.configure(state="disabled")
+        self.update_progress.configure(mode="determinate")
+        self.update_progress_value.set(0.0)
+        self._show_update_progress(True)
+        self.update_status.set(self._t("正在更新到 v{version}……", version=release.version))
+        started = time.monotonic()
+        last_ui = [0.0]
+
+        def post(callback) -> None:
+            try:
+                self.root.after(0, callback)
+            except (tk.TclError, RuntimeError):
+                pass
+
+        def on_stage(stage: str) -> None:
+            texts = {
+                "download": self._t("正在下载安装包……"),
+                "verify": self._t("正在校验 SHA-256……"),
+                "install": self._t("正在替换程序文件……"),
+            }
+
+            def apply() -> None:
+                if stage in {"verify", "install"}:
+                    self.update_progress.configure(mode="indeterminate")
+                    self.update_progress.start(12)
+                self.update_progress_text.set(texts.get(stage, stage))
+
+            post(apply)
+
+        def on_bytes(received: int, total: int) -> None:
+            now = time.monotonic()
+            if now - last_ui[0] < 0.1 and (total <= 0 or received < total):
+                return
+            last_ui[0] = now
+            speed = received / max(0.001, now - started)
+            mb = 1024 * 1024
+            if total > 0:
+                percent = min(100.0, received * 100.0 / total)
+                remaining = max(0.0, (total - received) / speed) if speed > 0 else 0.0
+                text = self._t(
+                    "下载中 {percent:.0f}%：{done:.1f} / {total:.1f} MB，{speed:.1f} MB/s，剩余约 {eta:.0f} 秒",
+                    percent=percent, done=received / mb, total=total / mb, speed=speed / mb, eta=remaining,
+                )
+            else:
+                percent = -1.0
+                text = self._t("下载中：{done:.1f} MB，{speed:.1f} MB/s", done=received / mb, speed=speed / mb)
+
+            def apply() -> None:
+                if percent >= 0:
+                    self.update_progress.configure(mode="determinate")
+                    self.update_progress_value.set(percent)
+                self.update_progress_text.set(text)
+
+            post(apply)
+
+        def worker() -> None:
+            error: Exception | None = None
+            try:
+                install_release(release, __version__, progress=on_stage, on_bytes=on_bytes)
+            except Exception as exc:
+                error = exc
+            post(lambda: self._finish_install(release, error))
+
+        threading.Thread(target=worker, name="settings-update-install", daemon=True).start()
+
+    def _finish_install(self, release: ReleaseInfo, error: Exception | None) -> None:
+        self.update_progress.stop()
+        self.update_progress.configure(mode="determinate")
+        if error is not None:
+            self.installing_update = False
+            self.update_progress_value.set(0.0)
+            self._show_update_progress(False)
+            self.check_update_button.configure(state="normal")
+            self.install_update_button.configure(state="normal")
+            self.update_status.set(self._t("更新失败：{error}。可重试或打开下载页手动更新。", error=error))
+            return
+        self.update_progress_value.set(100.0)
+        self.update_progress_text.set(self._t("已安装 v{version}，正在重启……", version=release.version))
+        self.update_status.set(self._t("已安装 v{version}，正在重启……", version=release.version))
+        # The tray process restarts into the new build when it sees this code.
+        self.root.after(800, lambda: self._exit_for_update())
+
+    def start_update_from_tray(self) -> None:
+        """Opened by the tray to install an update: show the update tab, check, then install."""
+        try:
+            self._notebook.select(self._startup_tab)
+        except (AttributeError, tk.TclError):
+            pass
+        self.update_status.set(self._t("正在检查 GitHub Releases……"))
+        self.check_update_button.configure(state="disabled")
+        self.installing_update = True
+
+        def worker() -> None:
+            release: ReleaseInfo | None = None
+            error: Exception | None = None
+            try:
+                release = check_latest_release(__version__)
+            except Exception as exc:
+                error = exc
+
+            def apply() -> None:
+                self.installing_update = False
+                self._finish_update_check(release, error)
+                if release is not None and can_self_update():
+                    self._install_update()
+
+            try:
+                self.root.after(0, apply)
+            except (tk.TclError, RuntimeError):
+                pass
+
+        threading.Thread(target=worker, name="settings-tray-update", daemon=True).start()
+
+    def _on_close_request(self) -> None:
+        if self.installing_update:
             messagebox.showinfo(
-                self._t("发现新版本"),
-                self._t(
-                    "发现新版本 v{version}。请在托盘菜单点击“安装更新 v{version}”，程序会自动下载、替换并重启。",
-                    version=release.version,
-                ),
+                self._t("正在更新"),
+                self._t("正在下载并安装新版本，请等待完成，完成后会自动重启。"),
                 parent=self.root,
             )
-        elif messagebox.askyesno(
-            self._t("发现新版本"),
-            self._t("发现新版本 v{version}。是否打开 GitHub Release 下载页？", version=release.version),
-            parent=self.root,
-        ):
-            webbrowser.open(release.html_url)
+            return
+        self.root.destroy()
+
+    def _exit_for_update(self) -> None:
+        self.exit_code = SETTINGS_EXIT_RESTART_FOR_UPDATE
+        try:
+            self.root.destroy()
+        except tk.TclError:
+            pass
 
     def _build_advanced_tab(self, parent: ttk.Frame) -> None:
         parent.columnconfigure(1, weight=1)
@@ -1331,7 +1507,7 @@ class SettingsWindow:
         self.result_tree.tag_configure(self._t("无法确认"), foreground="#b45309")
 
 
-def run_settings(config_path: Path) -> int:
+def run_settings(config_path: Path, install_update: bool = False) -> int:
     root = tk.Tk()
     try:
         config = load_config(config_path)
@@ -1340,6 +1516,8 @@ def run_settings(config_path: Path) -> int:
         messagebox.showerror(translate("auto", "配置文件错误"), str(exc), parent=root)
         root.destroy()
         return 2
-    SettingsWindow(root, config_path, config)
+    window = SettingsWindow(root, config_path, config)
+    if install_update:
+        window.start_update_from_tray()
     root.mainloop()
-    return 0
+    return window.exit_code
