@@ -1,4 +1,12 @@
 # Changelog
+## v1.8.2
+### Automatic update fixes
+- The first update check now runs about 20 seconds after start, and then every 30 minutes (was every 2 hours). A newly published release reaches running installs much sooner.
+- A failed check (offline, GitHub connection reset, release assets not uploaded yet) is retried after 10 minutes instead of waiting a full cycle.
+- When an update is installed, an open settings window is closed before the app restarts. Previously the settings window kept running from the old executable, so it still showed the old version and options after the update.
+- Closing the settings window during an update no longer reloads the configuration into the process that is shutting down.
+- Exiting from the tray menu also closes an open settings window.
+
 ## v1.8.1
 ### Configurable GeoIP update schedule
 - The managed `Country-without-asn.mmdb` is now refreshed every 2 days by default (was 7 days).

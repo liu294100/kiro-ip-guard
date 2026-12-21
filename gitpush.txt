@@ -1,5 +1,5 @@
-git add CHANGELOG.md README.md README_zh.md config.example.json gitpush.txt ip_guard/__init__.py ip_guard/core.py ip_guard/geoip_db.py ip_guard/i18n.py ip_guard/settings.py tests/test_geoip_schedule.py
-git commit -m "Bump version to 1.8.1: configurable GeoIP update schedule (default every 2 days)"
+git add CHANGELOG.md gitpush.txt ip_guard/__init__.py ip_guard/tray.py
+git commit -m "Bump version to 1.8.2: fix automatic update checks and settings window restart"
 git push
-git tag v1.8.1
-git push origin v1.8.1
+git tag v1.8.2
+git push origin v1.8.2

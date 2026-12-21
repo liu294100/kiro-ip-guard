@@ -26,7 +26,12 @@ from .update import (
 )
 
 LOG = logging.getLogger("kiro_ip_guard")
-_UPDATE_INTERVAL_SECONDS = 2 * 60 * 60
+# Check soon after start, then every 30 minutes. A failed check (offline,
+# GitHub reset) is retried after 10 minutes instead of waiting a full cycle.
+_UPDATE_FIRST_CHECK_SECONDS = 20
+_UPDATE_INTERVAL_SECONDS = 30 * 60
+_UPDATE_RETRY_SECONDS = 10 * 60
+_UPDATE_DISABLED_POLL_SECONDS = 60 * 60
 
 
 class TrayApplication:
@@ -39,6 +44,7 @@ class TrayApplication:
         self._latest_release: ReleaseInfo | None = None
         self._self_update_supported = can_self_update()
         self._installing = False
+        self._settings_process: subprocess.Popen[bytes] | None = None
         self.icon = pystray.Icon(
             "kiro-ip-guard",
             self._make_icon("idle"),
@@ -154,8 +160,11 @@ class TrayApplication:
                 else:
                     command = [sys.executable, "-m", "ip_guard", "--settings", "--config", str(self.service.config_path)]
                     working_directory = str(Path(__file__).resolve().parents[1])
-                completed = subprocess.run(command, cwd=working_directory, check=False)
-                if completed.returncode == 0:
+                process = subprocess.Popen(command, cwd=working_directory)
+                self._settings_process = process
+                returncode = process.wait()
+                self._settings_process = None
+                if returncode == 0 and not self._installing:
                     self.service.reload_config()
                     self._notify(self._t("设置窗口已关闭，配置已应用"), "Kiro IP Guard")
             except (OSError, ValueError) as exc:
@@ -190,12 +199,14 @@ class TrayApplication:
             self._notify(self._t("无法打开目录: {error}", error=exc), "Kiro IP Guard")
 
     def _automatic_update_loop(self) -> None:
+        if self._update_stop_event.wait(_UPDATE_FIRST_CHECK_SECONDS):
+            return
         while not self._update_stop_event.is_set():
             if self.service.config.check_updates:
-                self._check_updates_worker(manual=False)
-                wait_seconds = _UPDATE_INTERVAL_SECONDS
+                ok = self._check_updates_worker(manual=False)
+                wait_seconds = _UPDATE_INTERVAL_SECONDS if ok else _UPDATE_RETRY_SECONDS
             else:
-                wait_seconds = 60 * 60
+                wait_seconds = _UPDATE_DISABLED_POLL_SECONDS
             self._update_stop_event.wait(wait_seconds)
 
     def _check_updates(self, icon: pystray.Icon, item: MenuItem) -> None:
@@ -206,9 +217,11 @@ class TrayApplication:
             daemon=True,
         ).start()
 
-    def _check_updates_worker(self, manual: bool) -> None:
+    def _check_updates_worker(self, manual: bool) -> bool:
+        """Return False when the check itself failed, so the caller retries sooner."""
         if not self._update_lock.acquire(blocking=False):
-            return
+            return True
+        ok = True
         try:
             release = check_latest_release(__version__)
             self._latest_release = release
@@ -236,16 +249,18 @@ class TrayApplication:
                     "Kiro IP Guard",
                 )
         except Exception as exc:
+            ok = False
             if manual:
                 self._notify(self._t("无法检查更新：{error}", error=exc), "Kiro IP Guard")
             else:
-                LOG.info("Automatic update check failed: %s", exc)
+                LOG.info("Automatic update check failed (retry in %d min): %s", _UPDATE_RETRY_SECONDS // 60, exc)
         finally:
             self._update_lock.release()
             try:
                 self.icon.update_menu()
             except Exception:
                 LOG.debug("Tray menu update failed", exc_info=True)
+        return ok
 
     def _open_release(self, icon: pystray.Icon, item: MenuItem) -> None:
         if self._latest_release is not None:
@@ -304,6 +319,7 @@ class TrayApplication:
         )
         self._update_stop_event.set()
         self.service.stop()
+        self._close_settings_window()
         try:
             launch_installed(target)
         except Exception as exc:
@@ -313,6 +329,17 @@ class TrayApplication:
                 "Kiro IP Guard",
             )
         self.icon.stop()
+
+    def _close_settings_window(self) -> None:
+        """The settings window runs from the old executable; close it before restarting."""
+        process = self._settings_process
+        if process is None or process.poll() is not None:
+            return
+        try:
+            process.terminate()
+            process.wait(timeout=5)
+        except Exception:
+            LOG.debug("Could not close the settings window", exc_info=True)
 
     def _on_result(self, result: CheckResult) -> None:
         state = "idle" if result.compliant is None else ("ok" if result.compliant else "blocked")
@@ -334,4 +361,5 @@ class TrayApplication:
     def _exit(self, icon: pystray.Icon, item: MenuItem) -> None:
         self._update_stop_event.set()
         self.service.stop()
+        self._close_settings_window()
         icon.stop()
