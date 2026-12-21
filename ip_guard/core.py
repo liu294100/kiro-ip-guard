@@ -12,6 +12,7 @@ import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, field
+from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Callable, Iterable, Optional
 from urllib.parse import urlparse
@@ -47,6 +48,69 @@ DEFAULT_GEO_PROVIDERS = (
 )
 
 DEFAULT_STUN_SERVERS = ("stun.cloudflare.com:3478",)
+
+CONFIG_VERSION = 3
+# Process names guarded before config_version 3. A saved list that still equals
+# this default is upgraded to DEFAULT_PROCESS_NAMES on load.
+LEGACY_DEFAULT_PROCESS_NAMES = ("kiro", "kiro.exe", "kiro-cli", "kiro-cli.exe")
+# Matching rules (case-insensitive):
+# - plain entry: exact process name or executable file name;
+# - entry containing "/", "*" or "?": glob on the full executable path with
+#   "/" separators, so bundled helpers (Electron "... Helper" processes, the
+#   KiroCrew backend's python.exe, Claude Code's versioned binaries) are
+#   matched without touching unrelated programs of the same name;
+# - "cmdline:<glob>": glob on the command line of node / bun processes only,
+#   for npm installs of Claude Code that run as node.exe.
+DEFAULT_PROCESS_NAMES = (
+    # Kiro IDE (Windows Kiro.exe; macOS Kiro.app incl. "Kiro Helper ...")
+    "kiro",
+    "kiro.exe",
+    "*/kiro.app/contents/*",
+    # Kiro CLI (Windows %LOCALAPPDATA%\Kiro-Cli: kiro-cli.exe, chat-cli-*.exe,
+    # bundled node/bun/sandbox; macOS ~/.local/bin kiro-cli, kiro-cli-chat,
+    # kiro-cli-term, or Kiro CLI.app)
+    "kiro-cli",
+    "kiro-cli.exe",
+    "kiro-cli-chat",
+    "kiro-cli-chat.exe",
+    "kiro-cli-term",
+    "kiro-cli-term.exe",
+    "*/appdata/local/kiro-cli/*",
+    "*/kiro cli.app/contents/*",
+    "*/.local/share/kiro-cli/*",
+    # KiroCrew desktop app and its bundled backend services
+    # (Windows C:\Program Files\KiroCrew; macOS KiroCrew.app)
+    "kirocrew",
+    "kirocrew.exe",
+    "kirocrew-backend",
+    "kirocrew-backend.exe",
+    "*/program files/kirocrew/*",
+    "*/appdata/local/programs/kirocrew/*",
+    "*/kirocrew.app/contents/*",
+    # Claude Code CLI: native installer (~/.local/bin/claude[.exe] with the
+    # real binaries in ~/.local/share/claude/versions/), older ~/.claude/local
+    # and ~/.claude/bin installs, the copy bundled by Claude Desktop, and npm
+    # installs running under node.
+    "claude",
+    "claude.exe",
+    "claude-code",
+    "claude-code.exe",
+    "*/.local/bin/claude",
+    "*/.local/bin/claude.exe",
+    "*/.local/share/claude/*",
+    "*/.claude/bin/*",
+    "*/.claude/local/*",
+    "*/application support/claude/claude-code/*",
+    "*/appdata/roaming/claude/claude-code/*",
+    "cmdline:*@anthropic-ai/claude-code*",
+    # Claude Desktop (Windows Squirrel %LOCALAPPDATA%\AnthropicClaude or MSIX
+    # WindowsApps\Claude_*; macOS Claude.app incl. "Claude Helper ...")
+    "*/appdata/local/anthropicclaude/*",
+    "*/windowsapps/claude_*/*",
+    "*/claude.app/contents/*",
+)
+CMDLINE_PREFIX = "cmdline:"
+_CMDLINE_HOSTS = {"node", "node.exe", "bun", "bun.exe"}
 
 _REPEAT_LOG_SECONDS = 10 * 60
 
@@ -121,7 +185,7 @@ CLASH_TUN_KEYWORDS = (
 
 @dataclass
 class GuardConfig:
-    config_version: int = 2
+    config_version: int = CONFIG_VERSION
     enabled: bool = True
     policy_mode: str = "combined"
     ip_query_network_mode: str = "auto"
@@ -139,7 +203,7 @@ class GuardConfig:
     )
     blocked_ip_networks: list[str] = field(default_factory=list)
     process_names: list[str] = field(
-        default_factory=lambda: ["kiro", "kiro.exe", "kiro-cli", "kiro-cli.exe"]
+        default_factory=lambda: list(DEFAULT_PROCESS_NAMES)
     )
     fail_closed: bool = False
     clash_required: bool = True
@@ -159,7 +223,7 @@ class GuardConfig:
     stun_socks_proxy: str = ""
 
     def normalized(self) -> "GuardConfig":
-        self.config_version = max(2, int(self.config_version))
+        self.config_version = max(CONFIG_VERSION, int(self.config_version))
         self.policy_mode = str(self.policy_mode).strip().lower()
         if self.policy_mode not in POLICY_MODES:
             raise ValueError(
@@ -400,10 +464,23 @@ def load_config(path: Path) -> GuardConfig:
         )
         if legacy_direct:
             data["ip_query_network_mode"] = "auto"
+        # v1.7 and earlier guarded only Kiro / Kiro CLI. Upgrade a list that is
+        # still the old default so KiroCrew and Claude Code are guarded too;
+        # a list the user customized is kept as is.
+        legacy_processes = False
+        try:
+            saved_version = int(data.get("config_version", 0))
+        except (TypeError, ValueError):
+            saved_version = 0
+        if saved_version < CONFIG_VERSION:
+            saved_names = {str(value).strip().lower() for value in data.get("process_names") or []}
+            if not saved_names or saved_names == set(LEGACY_DEFAULT_PROCESS_NAMES):
+                data["process_names"] = list(DEFAULT_PROCESS_NAMES)
+                legacy_processes = True
         known = GuardConfig.__dataclass_fields__.keys()
         config = GuardConfig(**{key: value for key, value in data.items() if key in known})
         config.normalized()
-        if legacy_direct:
+        if legacy_direct or legacy_processes:
             save_config(path, config)
         return config
     except (OSError, ValueError, TypeError) as exc:
@@ -968,10 +1045,37 @@ class ClashDetector:
         return tuple(sorted(interfaces))
 
 
+def _split_process_patterns(
+    process_names: Iterable[str],
+) -> tuple[set[str], tuple[str, ...], tuple[str, ...]]:
+    names: set[str] = set()
+    patterns: list[str] = []
+    cmdline_patterns: list[str] = []
+    for value in process_names:
+        text = str(value).strip().lower()
+        if not text:
+            continue
+        if text.startswith(CMDLINE_PREFIX):
+            pattern = text[len(CMDLINE_PREFIX):].strip()
+            if pattern:
+                cmdline_patterns.append(pattern.replace("\\", "/"))
+            continue
+        text = text.replace("\\", "/")
+        if "/" in text or "*" in text or "?" in text:
+            patterns.append(text)
+        else:
+            names.add(text)
+    return names, tuple(patterns), tuple(cmdline_patterns)
+
+
 class ProcessTerminator:
     def terminate_named(self, process_names: Iterable[str], grace_seconds: float = 3.0) -> tuple[int, ...]:
-        wanted = {name.lower() for name in process_names}
+        wanted, patterns, cmdline_patterns = _split_process_patterns(process_names)
         current_pid = os.getpid()
+        try:
+            own_exe = str(Path(psutil.Process(current_pid).exe())).lower().replace("\\", "/")
+        except (psutil.Error, OSError):
+            own_exe = ""
         matched: list[psutil.Process] = []
 
         for process in psutil.process_iter(["pid", "name", "exe"]):
@@ -980,9 +1084,23 @@ class ProcessTerminator:
                     continue
                 candidates = {str(process.info.get("name") or "").lower()}
                 executable = process.info.get("exe")
+                exe_path = ""
                 if executable:
                     candidates.add(Path(str(executable)).name.lower())
-                if wanted.intersection(candidates):
+                    exe_path = str(executable).lower().replace("\\", "/")
+                by_pattern = bool(exe_path) and exe_path != own_exe and any(
+                    fnmatchcase(exe_path, pattern) for pattern in patterns
+                )
+                by_cmdline = False
+                if cmdline_patterns and not by_pattern and candidates & _CMDLINE_HOSTS:
+                    try:
+                        cmdline = " ".join(process.cmdline()).lower().replace("\\", "/")
+                    except (psutil.Error, OSError):
+                        cmdline = ""
+                    by_cmdline = bool(cmdline) and any(
+                        fnmatchcase(cmdline, pattern) for pattern in cmdline_patterns
+                    )
+                if wanted.intersection(candidates) or by_pattern or by_cmdline:
                     process.terminate()
                     matched.append(process)
             except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess) as exc:

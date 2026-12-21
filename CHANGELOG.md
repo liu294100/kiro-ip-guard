@@ -1,5 +1,11 @@
 # Changelog
-## Unreleased
+## v1.8.0
+### KiroCrew and Claude Code guarded by default
+- The default `process_names` now covers, on both Windows and macOS: Kiro IDE (incl. macOS `Kiro.app` helper processes), Kiro CLI (`kiro-cli`, `kiro-cli-chat`, `kiro-cli-term`, everything under `%LOCALAPPDATA%\Kiro-Cli`), KiroCrew (app and bundled backend under `Program Files\KiroCrew` / `KiroCrew.app`), Claude Code (native installer `~/.local/bin/claude` + `~/.local/share/claude/versions`, older `~/.claude/local` / `~/.claude/bin`, the copy bundled by Claude Desktop, and npm installs running under node), and Claude Desktop (`%LOCALAPPDATA%\AnthropicClaude`, MSIX `WindowsApps\Claude_*`, `Claude.app`).
+- `process_names` entries that contain `/`, `*` or `?` are glob patterns matched against the full executable path (case-insensitive, `/` separators). Plain entries keep exact name matching. The guard never matches its own executable.
+- `cmdline:<glob>` entries match the command line of `node` / `bun` processes only (used for `@anthropic-ai/claude-code`).
+- `config_version` is now 3. A saved list that still equals the old Kiro-only default is upgraded automatically; customized lists are kept.
+
 ### Local GeoIP database first
 - New setting `geo_lookup_mode` (Settings → Providers → Region lookup). The default is `local`: the region of each egress IP is read from a local mmdb file, and the online GeoIP providers are called only when the file is missing or has no record. `api` keeps the previous online-only behavior.
 - The default database is `Country-without-asn.mmdb` from [Loyalsoldier/geoip](https://github.com/Loyalsoldier/geoip). It is downloaded in the background to the configuration folder on first use, verified with its SHA-256 file, and refreshed every 7 days. Failed downloads are retried after 1 hour; until then the online providers are used.

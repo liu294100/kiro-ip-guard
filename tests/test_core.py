@@ -13,6 +13,8 @@ from unittest.mock import patch
 from ip_guard.core import (
     ClashDetector,
     ClashStatus,
+    DEFAULT_PROCESS_NAMES,
+    LEGACY_DEFAULT_PROCESS_NAMES,
     GeoLookup,
     GuardConfig,
     GuardService,
@@ -54,7 +56,7 @@ class PolicyTests(unittest.TestCase):
     def test_default_policy_contains_requested_region_rules(self) -> None:
         config = GuardConfig().normalized()
         self.assertEqual("combined", config.policy_mode)
-        self.assertEqual(2, config.config_version)
+        self.assertEqual(3, config.config_version)
         self.assertEqual("auto", config.ip_query_network_mode)
         self.assertEqual(1, config.check_interval_seconds)
         self.assertEqual(600, config.cache_ttl_seconds)
@@ -139,7 +141,7 @@ class PolicyTests(unittest.TestCase):
             config = load_config(path)
             persisted = json.loads(path.read_text(encoding="utf-8"))
         self.assertEqual("auto", config.ip_query_network_mode)
-        self.assertEqual(2, persisted["config_version"])
+        self.assertEqual(3, persisted["config_version"])
         self.assertEqual("auto", persisted["ip_query_network_mode"])
 
     def test_versioned_manual_direct_config_is_not_migrated(self) -> None:
@@ -798,10 +800,14 @@ class ServiceTests(unittest.TestCase):
 
 
 class FakeProcess:
-    def __init__(self, pid: int, name: str) -> None:
+    def __init__(self, pid: int, name: str, exe: str | None = None, cmdline: list[str] | None = None) -> None:
         self.pid = pid
-        self.info = {"pid": pid, "name": name, "exe": None}
+        self.info = {"pid": pid, "name": name, "exe": exe}
+        self._cmdline = cmdline or []
         self.terminated = False
+
+    def cmdline(self) -> list[str]:
+        return self._cmdline
 
     def terminate(self) -> None:
         self.terminated = True
@@ -822,6 +828,72 @@ class ProcessTests(unittest.TestCase):
         self.assertTrue(target.terminated)
         self.assertFalse(current.terminated)
         self.assertFalse(unrelated.terminated)
+
+    @patch("psutil.wait_procs", return_value=([], []))
+    @patch("psutil.process_iter")
+    def test_path_patterns_match_bundled_services_only(self, process_iter: object, wait_procs: object) -> None:
+        backend = FakeProcess(10003, "python.exe")
+        backend.info["exe"] = r"C:\Program Files\KiroCrew\resources\backend-dist\kirocrew-backend\python.exe"
+        other_python = FakeProcess(10004, "python.exe")
+        other_python.info["exe"] = r"C:\Python312\python.exe"
+        claude = FakeProcess(10005, "claude.exe")
+        process_iter.return_value = [backend, other_python, claude]  # type: ignore[attr-defined]
+
+        result = ProcessTerminator().terminate_named(list(DEFAULT_PROCESS_NAMES))
+
+        self.assertEqual((10003, 10005), result)
+        self.assertTrue(backend.terminated)
+        self.assertFalse(other_python.terminated)
+        self.assertTrue(claude.terminated)
+
+    @patch("psutil.wait_procs", return_value=([], []))
+    @patch("psutil.process_iter")
+    def test_default_list_covers_windows_and_macos_installs(self, process_iter: object, wait_procs: object) -> None:
+        targets = [
+            FakeProcess(1, "chat-cli-3.10.1.exe", r"C:\Users\u\AppData\Local\Kiro-Cli\run\chat-cli-3.10.1.exe"),
+            FakeProcess(2, "Kiro Helper (Renderer)", "/Applications/Kiro.app/Contents/Frameworks/Kiro Helper (Renderer).app/Contents/MacOS/Kiro Helper (Renderer)"),
+            FakeProcess(3, "kiro-cli-chat", "/Users/u/.local/bin/kiro-cli-chat"),
+            FakeProcess(4, "KiroCrew Helper", "/Applications/KiroCrew.app/Contents/Frameworks/KiroCrew Helper.app/Contents/MacOS/KiroCrew Helper"),
+            FakeProcess(5, "python3", "/Applications/KiroCrew.app/Contents/Resources/backend-dist/kirocrew-backend/bin/python3"),
+            FakeProcess(6, "2.1.0", "/Users/u/.local/share/claude/versions/2.1.0"),
+            FakeProcess(7, "Claude.exe", r"C:\Program Files\WindowsApps\Claude_1.0.0.0_x64__pzs8sxrjxfjjc\app\Claude.exe"),
+            FakeProcess(8, "claude.exe", r"C:\Users\u\AppData\Local\AnthropicClaude\app-0.9.0\claude.exe"),
+            FakeProcess(9, "Claude Helper", "/Applications/Claude.app/Contents/Frameworks/Claude Helper.app/Contents/MacOS/Claude Helper"),
+            FakeProcess(10, "node.exe", r"C:\nodejs\node.exe", ["node", r"C:\npm\node_modules\@anthropic-ai\claude-code\cli.js"]),
+        ]
+        others = [
+            FakeProcess(20, "node.exe", r"C:\nodejs\node.exe", ["node", "server.js"]),
+            FakeProcess(21, "python.exe", r"C:\Python312\python.exe"),
+            FakeProcess(22, "Code", "/Applications/Visual Studio Code.app/Contents/MacOS/Code"),
+        ]
+        process_iter.return_value = targets + others  # type: ignore[attr-defined]
+
+        result = ProcessTerminator().terminate_named(list(DEFAULT_PROCESS_NAMES))
+
+        self.assertEqual(tuple(range(1, 11)), result)
+        self.assertFalse(any(process.terminated for process in others))
+
+
+class ProcessNameMigrationTests(unittest.TestCase):
+    def test_legacy_default_list_is_upgraded(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "config.json"
+            path.write_text(
+                json.dumps({"config_version": 2, "process_names": list(LEGACY_DEFAULT_PROCESS_NAMES)}),
+                encoding="utf-8",
+            )
+            config = load_config(path)
+            self.assertEqual(list(DEFAULT_PROCESS_NAMES), config.process_names)
+            self.assertEqual(3, json.loads(path.read_text(encoding="utf-8"))["config_version"])
+
+    def test_custom_list_is_kept(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "config.json"
+            path.write_text(
+                json.dumps({"config_version": 2, "process_names": ["kiro.exe"]}),
+                encoding="utf-8",
+            )
+            self.assertEqual(["kiro.exe"], load_config(path).process_names)
 
 
 if __name__ == "__main__":

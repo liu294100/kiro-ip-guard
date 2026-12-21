@@ -27,7 +27,13 @@ Kiro IP Guard 是一个 Windows / macOS 托盘守卫程序。它检查系统代�
 - 每次策略检查都重新查询当前公网出口 IP，切换网络/IP 后最迟一个检查周期内生效。
 - 仅缓存“具体 IP → GeoIP/地区结果”600 秒，相同 IP 不重复查询地区服务。
 - 支持国家/地区白名单、黑名单，以及精确 IP 或 CIDR 黑名单。
-- Windows 和 macOS 均按**进程名精确匹配**终止 `kiro` / `kiro-cli`，不会按命令行模糊匹配。
+- 默认守护以下程序（Windows / macOS 均覆盖）：
+  - **Kiro IDE**：`kiro.exe`；`Kiro.app` 内全部进程（含 `Kiro Helper`）。
+  - **Kiro CLI**：`kiro-cli`、`kiro-cli-chat`、`kiro-cli-term`；Windows `%LOCALAPPDATA%\Kiro-Cli\*`；macOS `~/.local/bin`、`Kiro CLI.app`、`~/.local/share/kiro-cli/*`。
+  - **KiroCrew**：`KiroCrew.exe` 及 `Program Files\KiroCrew\*`（含内置后端 python/uv）；macOS `KiroCrew.app` 内全部进程。
+  - **Claude Code**：`~/.local/bin/claude(.exe)`、`~/.local/share/claude/*`、旧版 `~/.claude/bin|local`、Claude Desktop 内置副本、npm 版（`node` 运行的 `@anthropic-ai/claude-code`）。
+  - **Claude Desktop**：Windows `%LOCALAPPDATA%\AnthropicClaude\*` 与 MSIX `WindowsApps\Claude_*`；macOS `Claude.app` 内全部进程。
+- 匹配规则：普通条目按**进程名精确匹配**；含 `/`、`*`、`?` 的条目按可执行文件完整路径通配匹配；`cmdline:<通配>` 只匹配 node / bun 进程的命令行。
 - 并发查询多家来源：SKK IP API、ipwho.is、ipapi.co；单家失败不影响其他结果。
 - 国家/地区默认用本地 GeoIP 数据库（[Loyalsoldier/geoip](https://github.com/Loyalsoldier/geoip) 的 `Country-without-asn.mmdb`）判断，查询不到 1 毫秒，且不把出口 IP 发给第三方；首次运行自动下载，之后每 7 天自动更新。
 - 本地库缺失或没有该 IP 的记录时，回退到 Net.Coffee GeoIP API；接口也失败时使用 IP 源自身结果。可在“查询源”页切换为“仅在线接口”。
@@ -131,7 +137,7 @@ python3 -m venv .venv
 | `allowed_country_codes` | `["US"]` | ISO 3166-1 alpha-2 白名单；空数组表示不限制 |
 | `blocked_country_codes` | `CN/CU/HK/IR/KP/MO/RU/SY` | 中国大陆、古巴、香港、伊朗、北韩、澳门、俄罗斯、叙利亚参考黑名单 |
 | `blocked_ip_networks` | `[]` | IP/CIDR 黑名单，例如 `203.0.113.0/24` |
-| `process_names` | Kiro 名称列表 | 要终止的进程名，精确匹配且不区分大小写 |
+| `process_names` | Kiro / Kiro CLI / KiroCrew / Claude Code / Claude Desktop | 不区分大小写；普通条目精确匹配进程名，含 `/`、`*` 的按完整路径通配，`cmdline:` 匹配 node/bun 命令行。旧版默认列表升级时自动替换，自定义列表保留 |
 | `fail_closed` | `false` | `true` 时无法确认代理状态或所有 IP 查询源失败也终止 Kiro；启用前请评估误杀风险 |
 | `clash_required` | `true` | 是否要求系统代理或 TUN/VPN 实际启用；字段名为兼容旧配置而保留 |
 | `clash_process_names` | 常见代理工具名称 | 辅助显示运行中的工具；未知工具仍可通过系统代理/TUN 识别 |

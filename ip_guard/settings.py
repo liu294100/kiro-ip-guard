@@ -459,7 +459,7 @@ class SettingsWindow:
             self._t("Kiro 进程名"),
             "process_names",
             4,
-            self._t("每行一个，按名称精确匹配"),
+            self._t("每行一个，按名称精确匹配；含 / 或 * 的按可执行文件完整路径通配匹配"),
         )
         row += 1
         ttk.Checkbutton(

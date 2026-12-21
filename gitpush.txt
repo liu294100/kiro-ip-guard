@@ -1,5 +1,5 @@
-git add ip_guard/__init__.py
-git commit -m "Bump version to 1.7.2"
+git add .gitignore CHANGELOG.md README.md README_zh.md config.example.json gitpush.txt ip_guard/__init__.py ip_guard/core.py ip_guard/i18n.py ip_guard/settings.py tests/test_core.py
+git commit -m "Bump version to 1.8.0: guard KiroCrew, Kiro CLI, Claude Code and Claude Desktop by default"
 git push
-git tag v1.7.2
-git push origin v1.7.2
+git tag v1.8.0
+git push origin v1.8.0

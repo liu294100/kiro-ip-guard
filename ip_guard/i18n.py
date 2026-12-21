@@ -46,7 +46,7 @@ EN_TRANSLATIONS = {
     "IP/CIDR 黑名单": "IP/CIDR blocklist",
     "每行一个，例如：203.0.113.0/24": "One per line, for example: 203.0.113.0/24",
     "Kiro 进程名": "Kiro process names",
-    "每行一个，按名称精确匹配": "One per line; exact name matching",
+    "每行一个，按名称精确匹配；含 / 或 * 的按可执行文件完整路径通配匹配": "One per line; exact name matching. Entries containing / or * are glob patterns matched against the full executable path",
     "查询源全部失败时也终止 Kiro（故障关闭，可能因断网误杀）": "Terminate Kiro when all providers fail (fail closed; outages may cause false positives)",
     "监控开关与开机启动互相独立：可以手动运行并监控，也可以设置为登录系统后自动驻留。": "Monitoring and login startup are independent. Run manually or stay active after login.",
     "语言": "Language",

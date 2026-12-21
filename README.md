@@ -6,7 +6,7 @@ Kiro IP Guard is a Windows and macOS tray application that requires an active sy
 
 ## Highlights
 
-- Exact process-name matching for `kiro` and `kiro-cli` on Windows and macOS.
+- Guards by default, on Windows and macOS: Kiro IDE (incl. `Kiro.app` helpers), Kiro CLI (`kiro-cli`, `kiro-cli-chat`, `kiro-cli-term`, `%LOCALAPPDATA%\Kiro-Cli\*`), KiroCrew (app and bundled backend), Claude Code (`~/.local/bin/claude`, `~/.local/share/claude/*`, legacy `~/.claude` installs, the copy bundled by Claude Desktop, npm installs under node), and Claude Desktop (`AnthropicClaude`, MSIX `WindowsApps\Claude_*`, `Claude.app`). Plain entries match process names exactly; entries containing `/`, `*` or `?` are globs on the full executable path; `cmdline:<glob>` matches node/bun command lines.
 - Combined system proxy/TUN/VPN and public-IP policy checks.
 - Concurrent public IP queries with per-IP GeoIP caching.
 - Local GeoIP database first: regions come from [Loyalsoldier/geoip](https://github.com/Loyalsoldier/geoip) `Country-without-asn.mmdb`, downloaded on first run and refreshed every 7 days. Online GeoIP providers are used only when the database is missing or has no record. Set `geo_lookup_mode` to `api` to use online providers only, or point `geoip_db_path` at another GeoLite2-compatible file such as the `Country.mmdb` used by Clash/mihomo.
