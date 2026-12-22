@@ -1,4 +1,11 @@
 # Changelog
+## v1.8.4
+### Fix: v1.8.3 crashed on start
+- v1.8.3 stopped right after launch with `ValueError: <bound method TrayApplication._open_settings ...>`. The tray menu library (pystray) only accepts menu handlers with up to two parameters, and the **Open settings…** handler had gained a third one. The handler is back to two parameters; the update window is opened through a separate helper.
+- Because v1.8.3 could not start, it could not update itself either. Install v1.8.4 manually from the Releases page if you are on v1.8.3.
+- When an automatic update finds the settings window already open, it now asks you to click **Update now** there instead of replacing the program behind the open window.
+- New test: every tray menu handler must have at most two parameters, so this cannot ship again.
+
 ## v1.8.3
 ### Update button and progress bar
 - Settings → Startup and updates has a new **Update now** button next to **Check for updates**. After a check finds a new version, the button installs it directly from the settings window.

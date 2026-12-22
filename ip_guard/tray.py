@@ -148,7 +148,14 @@ class TrayApplication:
             daemon=True,
         ).start()
 
-    def _open_settings(self, icon: pystray.Icon | None = None, item: MenuItem | None = None, install_update: bool = False) -> bool:
+    # pystray picks how to call a menu action from its parameter count and
+    # only accepts 0, 1 or 2 (icon, item). Keep menu handlers at exactly
+    # (icon, item) and put extra options on separate helpers.
+    def _open_settings(self, icon: pystray.Icon, item: MenuItem) -> None:
+        self._launch_settings(install_update=False)
+
+    def _launch_settings(self, install_update: bool = False) -> bool:
+        """Start the settings window. Returns False when one is already open."""
         if not self._settings_lock.acquire(blocking=False):
             self._notify(
                 self._t("设置窗口已经打开，可在“启动与更新”页点击“立即更新”。")
@@ -160,6 +167,7 @@ class TrayApplication:
         extra = ["--install-update"] if install_update else ["--settings"]
 
         def worker() -> None:
+            launch_failed = False
             try:
                 if getattr(sys, "frozen", False):
                     command = [sys.executable, *extra, "--config", str(self.service.config_path)]
@@ -178,6 +186,7 @@ class TrayApplication:
                     self.service.reload_config()
                     self._notify(self._t("设置窗口已关闭，配置已应用"), "Kiro IP Guard")
             except (OSError, ValueError) as exc:
+                launch_failed = True
                 self._notify(self._t("无法打开或应用设置：{error}", error=exc), "Kiro IP Guard")
             finally:
                 self._settings_lock.release()
@@ -185,6 +194,9 @@ class TrayApplication:
                     self.icon.update_menu()
                 except Exception:
                     LOG.debug("Tray menu update failed", exc_info=True)
+            if launch_failed and install_update and self._latest_release is not None:
+                # The progress window could not start; install silently instead.
+                self._start_silent_install(self._latest_release)
 
         threading.Thread(target=worker, name="settings-launcher", daemon=True).start()
         return True
@@ -299,17 +311,23 @@ class TrayApplication:
             return
         if self._self_update_supported:
             # Manual install: show the settings window with a progress bar.
-            if not self._open_settings(install_update=True):
-                return
+            self._launch_settings(install_update=True)
         else:
             webbrowser.open(release.html_url)
 
     def _start_install(self, release: ReleaseInfo) -> None:
+        """Automatic install: show progress in the settings window.
+
+        If a settings window is already open, the user is told to click
+        "Update now" there instead of replacing the executable behind it.
+        """
         if self._installing:
             return
-        # Automatic install also shows progress in the settings window; fall
-        # back to a silent install if that window cannot be opened.
-        if self._open_settings(install_update=True):
+        self._launch_settings(install_update=True)
+
+    def _start_silent_install(self, release: ReleaseInfo) -> None:
+        """Fallback when the progress window cannot be started."""
+        if self._installing:
             return
         self._installing = True
         threading.Thread(
