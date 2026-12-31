@@ -36,7 +36,7 @@ class AutostartTests(unittest.TestCase):
             ):
                 destination = install_autostart(config)
                 content = destination.read_text(encoding="utf-8")
-                self.assertIn(str(pythonw), content)
+                self.assertIn(str(pythonw.resolve()), content)
                 self.assertIn("-m ip_guard", content)
                 self.assertIn(AUTOSTART_FLAG, content)
                 self.assertTrue(is_autostart_installed())
@@ -68,7 +68,7 @@ class AutostartTests(unittest.TestCase):
                 destination = install_autostart(config)
                 self.assertEqual(WINDOWS_RUN_LOCATION, str(destination))
                 command = registry["value"]
-                self.assertIn(f'"{executable}"', command)
+                self.assertIn(f'"{executable.resolve()}"', command)
                 self.assertIn(AUTOSTART_FLAG, command)
                 self.assertIn("--config", command)
                 self.assertNotIn("_MEI", command)
@@ -96,7 +96,7 @@ class AutostartTests(unittest.TestCase):
                 with destination.open("rb") as stream:
                     payload = plistlib.load(stream)
                 self.assertEqual("com.local.kiro-ip-guard", payload["Label"])
-                self.assertEqual(str(python), payload["ProgramArguments"][0])
+                self.assertEqual(str(python.resolve()), payload["ProgramArguments"][0])
                 self.assertIn("-m", payload["ProgramArguments"])
                 self.assertIn(AUTOSTART_FLAG, payload["ProgramArguments"])
                 self.assertTrue(payload["RunAtLoad"])

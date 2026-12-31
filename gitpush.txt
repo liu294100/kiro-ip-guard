@@ -1,4 +1,4 @@
-git add CHANGELOG.md README.md README_zh.md docs/images/ai-history.png docs/images/ai-mcp-hub.png docs/images/ai-migrate-diff.png docs/images/ai-migrate.png docs/images/tool-model-check.png gitpush.txt ip_guard/__init__.py scripts/docs/capture_ui.py scripts/docs/demo_env.py tests/test_core.py tests/test_crossmigrate.py tests/test_docs_demo.py tests/test_stun.py
+git add CHANGELOG.md README.md README_zh.md docs/images/ai-history.png docs/images/ai-mcp-hub.png docs/images/ai-migrate-diff.png docs/images/ai-migrate.png docs/images/tool-model-check.png gitpush.txt ip_guard/__init__.py scripts/docs/capture_ui.py scripts/docs/demo_env.py tests/test_autostart.py tests/test_core.py tests/test_crossmigrate.py tests/test_docs_demo.py tests/test_stun.py
 git commit -m "Bump version to 1.9.1: fix locale-dependent tests and refresh demo screenshots"
 git push origin HEAD:refs/heads/main
 git tag v1.9.1

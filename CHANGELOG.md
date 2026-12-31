@@ -1,6 +1,7 @@
 # Changelog
 ## v1.9.1
 - Fixed release tests that assumed a Chinese system language. Policy, proxy, STUN and migration checks now specify the language they verify. The Windows proxy test also runs on systems without a Windows registry.
+- Autostart tests now compare resolved executable paths, including when temporary folders use Windows short names or macOS symlinks.
 - Replaced blank History, MCP Hub, migration and diff screenshots with examples from a simulated workspace. The English ModelTrace screenshot shows an offline report for three synthetic responses.
 
 ## v1.9.0
