@@ -34,6 +34,8 @@ _NEW_SUFFIX = ".new"
 # Exit code of the settings window after it installed an update itself; the
 # tray process then restarts into the new build.
 SETTINGS_EXIT_RESTART_FOR_UPDATE = 10
+# Exit code of a settings window that found another one open and brought it to the front instead.
+SETTINGS_EXIT_ALREADY_OPEN = 11
 ByteProgress = Callable[[int, int], None]
 
 
@@ -124,14 +126,41 @@ def _current_target() -> Optional[Path]:
     return None
 
 
-def release_asset_name(version: str, system: str | None = None, machine: str | None = None) -> str | None:
-    system = system or platform.system()
+def _arch(machine: str | None = None) -> str | None:
     machine = (machine or platform.machine()).lower()
     if machine in {"amd64", "x86_64", "x64"}:
-        arch = "x64"
-    elif machine in {"arm64", "aarch64"}:
-        arch = "arm64"
-    else:
+        return "x64"
+    if machine in {"arm64", "aarch64"}:
+        return "arm64"
+    return None
+
+
+def installer_asset_name(version: str, machine: str | None = None) -> str | None:
+    arch = _arch(machine)
+    return f"KiroIPGuard-Windows-{arch}-Setup-v{version}.exe" if arch else None
+
+
+def uses_installer(target: Path | None = None) -> bool:
+    """True for a copy installed with Setup.exe (Inno Setup leaves unins000.exe next to it).
+
+    Such a copy is updated by running the new Setup.exe silently, so the Windows app list,
+    shortcuts, uninstaller and autostart entry stay in step with the program.
+    """
+    if platform.system() != "Windows":
+        return False
+    target = target or _current_target()
+    if target is None:
+        return False
+    try:
+        return any(target.parent.glob("unins*.exe"))
+    except OSError:
+        return False
+
+
+def release_asset_name(version: str, system: str | None = None, machine: str | None = None) -> str | None:
+    system = system or platform.system()
+    arch = _arch(machine)
+    if arch is None:
         return None
     if system == "Windows":
         return f"KiroIPGuard-Windows-{arch}-onefile-v{version}.zip"
@@ -281,6 +310,8 @@ def install_release(
     target = _current_target()
     if target is None or not can_self_update():
         raise RuntimeError("Automatic installation is only available for writable packaged builds")
+    if uses_installer(target):
+        return _install_with_setup(release, current_version, target, progress, timeout, on_bytes)
     asset = release_asset_name(release.version)
     if asset is None:
         raise RuntimeError(f"No release package for {platform.system()} {platform.machine()}")
@@ -312,6 +343,54 @@ def install_release(
             _remove_path(staged)
             raise
     LOG.info("Installed update v%s to %s", release.version, target)
+    return target
+
+
+def _install_with_setup(
+    release: ReleaseInfo,
+    current_version: str,
+    target: Path,
+    progress: Callable[[str], None] | None,
+    timeout: int,
+    on_bytes: ByteProgress | None,
+) -> Path:
+    """Download and verify the new Setup.exe, then start it silently.
+
+    The installer closes this program, upgrades it in place (keeping the tasks chosen
+    at the first install, such as autostart) and starts it again with --after-update.
+    The caller must exit and must not start the old executable itself.
+    """
+    asset = installer_asset_name(release.version)
+    if asset is None:
+        raise RuntimeError(f"No installer for {platform.machine()}")
+    tag = release.tag or f"v{release.version}"
+    base_url = f"{GITHUB_DOWNLOAD_URL}/{quote(tag)}"
+    user_agent = f"Kiro-IP-Guard/{current_version}"
+    report = progress or (lambda _message: None)
+    # Not a TemporaryDirectory: the installer keeps running after this process exits.
+    work_dir = Path(tempfile.gettempdir()) / "kiro-ip-guard-update" / release.version
+    work_dir.mkdir(parents=True, exist_ok=True)
+    checksums_path = work_dir / CHECKSUM_ASSET
+    setup_path = work_dir / asset
+    report("download")
+    _download(f"{base_url}/{CHECKSUM_ASSET}", checksums_path, user_agent, timeout)
+    expected = _expected_sha256(checksums_path.read_text(encoding="utf-8", errors="replace"), asset)
+    _download(f"{base_url}/{quote(asset)}", setup_path, user_agent, timeout, on_bytes)
+    report("verify")
+    if _sha256(setup_path) != expected:
+        _remove_path(setup_path)
+        raise RuntimeError(f"SHA-256 mismatch for {asset}")
+    report("install")
+    command = [
+        str(setup_path), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-",
+        "/restartapp=1", f"/LOG={work_dir / 'setup.log'}",
+    ]
+    base_flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    try:
+        subprocess.Popen(command, cwd=str(work_dir), creationflags=base_flags | 0x01000000, close_fds=True)
+    except OSError:  # CREATE_BREAKAWAY_FROM_JOB not allowed in this job
+        subprocess.Popen(command, cwd=str(work_dir), creationflags=base_flags, close_fds=True)
+    LOG.info("Started silent installer for v%s: %s", release.version, setup_path)
     return target
 
 

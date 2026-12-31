@@ -2,183 +2,253 @@
 
 [English](README.md) | [简体中文](README_zh.md)
 
-Kiro IP Guard 是一个 Windows / macOS 托盘守卫程序。它检查系统代理、TUN/VPN 及常见代理工具状态，
-并查询当前公网 IP 和国家/地区；只有代理有效且公网出口符合白名单、黑名单及 IP/CIDR 策略时才放行，
-明确不合规时终止名称匹配的 Kiro 进程。
+Kiro IP Guard 是一个 Windows / macOS 托盘程序，主要做两件事：
+
+1. **IP 守护**：确认系统代理或 TUN/VPN 真的开着，并且每个公网出口 IP 都在允许的国家/地区；明确不合规时，结束 Kiro、Kiro CLI、KiroCrew、Claude Code 和 Claude Desktop。
+2. **AI 配置管理**：在一个地方管理 Kiro、Claude Code、Codex 的 hook、steering / 规则、skill、MCP 服务器和 agent；还能把 Claude Code、OpenAI Codex、Google Antigravity、GitHub Copilot CLI、DeepSeek Harness、goose、MiMo Code、OpenCode、Pi 的配置**迁移到 Kiro**。
+
+![检测结果页](docs/images/settings-results.png)
 
 > [!IMPORTANT]
-> Claude 可用地区可能变化。项目按照 2026-10-26 查询到的
-> [Anthropic 官方支持地区页面](https://platform.claude.com/docs/zh-CN/api/supported-regions)设置初始参考值，
-> 但不会自动同步政策；请根据最新服务条款维护配置。默认只允许 ISO 国家代码 `US`。
+> Claude 的可用地区可能会变。默认值（允许 `US`，禁止 `CN`、`CU`、`HK`、`IR`、`KP`、`MO`、`RU`、`SY`）是参照 [Anthropic 官方支持地区页面](https://platform.claude.com/docs/zh-CN/api/supported-regions) 设的初始参考值，不会自动同步，请按最新服务条款维护。
 
-## 功能
+> [!NOTE]
+> 截图为英文界面，使用的是演示数据（文档专用 IP、示例项目），其中的 Skill、MCP 服务器、项目和路径名称都打了马赛克。界面支持中文、English 和跟随系统语言，在「启动与更新」页切换。
 
-- 默认要求检测到可连接的系统代理端点或活动 TUN/VPN；仅有工具进程和监听端口不代表代理已启用。
-- 代理状态与公网 IP 策略采用 **AND 联合判断**：即使 IP 显示为美国，代理未启用也会判为不合规。
-- 兼容 Clash/Mihomo、V2Ray/Xray、sing-box、Shadowsocks、Hiddify、NekoRay/NekoBox、Trojan、WireGuard、WARP、Tailscale 等常见工具；未知工具只要正确启用系统代理或 TUN/VPN 也可识别。
-- 托盘菜单开启或暂停监控，无需一直显示窗口。
-- 设置窗口、Windows 任务栏、EXE 文件和系统托盘使用统一的 K/盾牌应用图标。
-- 托盘图标叠加绿色（合规）、红色（不合规）、黄色（未检查/查询失败）状态。
-- 设置页支持纵向滚动并按屏幕尺寸自适应，低分辨率和高 DPI 下底部按钮保持可见。
-- “检测结果”页逐条显示普通查询源、Claude 路径看到的**本机公网出口 IP**、国家、合规状态和检测时间。
-- 默认使用“自动选择”模式：系统代理已实际启用时查询代理出口；否则走直连，活动 TUN/VPN 仍由系统路由接管。
-- 仍可手动固定为“始终本机直连”或“系统代理出口”；系统代理模式每次请求都会重新读取代理配置。
-- 默认每 1 秒重新执行一次策略检查和进程保护，周期可配置。
-- 每次策略检查都重新查询当前公网出口 IP，切换网络/IP 后最迟一个检查周期内生效。
-- 仅缓存“具体 IP → GeoIP/地区结果”600 秒，相同 IP 不重复查询地区服务。
-- 支持国家/地区白名单、黑名单，以及精确 IP 或 CIDR 黑名单。
-- 默认守护以下程序（Windows / macOS 均覆盖）：
-  - **Kiro IDE**：`kiro.exe`；`Kiro.app` 内全部进程（含 `Kiro Helper`）。
-  - **Kiro CLI**：`kiro-cli`、`kiro-cli-chat`、`kiro-cli-term`；Windows `%LOCALAPPDATA%\Kiro-Cli\*`；macOS `~/.local/bin`、`Kiro CLI.app`、`~/.local/share/kiro-cli/*`。
-  - **KiroCrew**：`KiroCrew.exe` 及 `Program Files\KiroCrew\*`（含内置后端 python/uv）；macOS `KiroCrew.app` 内全部进程。
-  - **Claude Code**：`~/.local/bin/claude(.exe)`、`~/.local/share/claude/*`、旧版 `~/.claude/bin|local`、Claude Desktop 内置副本、npm 版（`node` 运行的 `@anthropic-ai/claude-code`）。
-  - **Claude Desktop**：Windows `%LOCALAPPDATA%\AnthropicClaude\*` 与 MSIX `WindowsApps\Claude_*`；macOS `Claude.app` 内全部进程。
-- 匹配规则：普通条目按**进程名精确匹配**；含 `/`、`*`、`?` 的条目按可执行文件完整路径通配匹配；`cmdline:<通配>` 只匹配 node / bun 进程的命令行。
-- 并发查询多家来源：SKK IP API、ipwho.is、ipapi.co；单家失败不影响其他结果。
-- 国家/地区默认用本地 GeoIP 数据库（[Loyalsoldier/geoip](https://github.com/Loyalsoldier/geoip) 的 `Country-without-asn.mmdb`）判断，查询不到 1 毫秒，且不把出口 IP 发给第三方；首次运行自动下载，之后默认每 2 天自动更新，也可改为按任意小时间隔、每周几几点或每月第几个周几几点更新。
-- 本地库缺失或没有该 IP 的记录时，回退到 Net.Coffee GeoIP API；接口也失败时使用 IP 源自身结果。可在“查询源”页切换为“仅在线接口”。
-- 只要任一成功观测的出口不合规就执行终止，可发现按域名分流产生的不同出口。
-- 默认“查询失败不杀进程”，可切换为故障关闭模式。
-- 支持中文、English 和跟随系统语言，设置保存后托盘与设置窗口自动采用所选语言。
-- 启动时可自动检查 [GitHub Releases](https://github.com/liu294100/kiro-ip-guard/releases)，发现新版本后由用户打开下载页，不静默替换程序。
-- 支持用户级开机自启，以及 PyInstaller `onefile` 打包。
+## 目录
+
+- [安装](#安装)
+- [启动方式](#启动方式)
+- [IP 守护](#ip-守护)
+- [公网 IP 检测方式](#公网-ip-检测方式)
+- [AI 配置管理](#ai-配置管理)
+- [迁移到 Kiro](#迁移到-kiro)
+- [MCP Hub](#mcp-hub)
+- [模型检测](#模型检测)
+- [反馈意见](#反馈意见)
+- [自动更新](#自动更新)
+- [配置](#配置)
+- [线路切换排查](#线路切换排查)
+- [命令行](#命令行)
+- [打包与发布](#打包与发布)
+- [权限与隐私](#权限与隐私)
 
 ## 安装
 
-要求 Python 3.10 或更高版本。
+### Windows 安装包（推荐）
 
-### Windows
+从 [Releases](https://github.com/liu294100/kiro-ip-guard/releases) 下载 `KiroIPGuard-Windows-x64-Setup-v<版本>.exe` 运行即可。安装界面按 Windows 显示语言自动选中文或英文。
+
+| 欢迎页 | 安装位置 | 选项 |
+| --- | --- | --- |
+| ![欢迎页](docs/images/installer-welcome.png) | ![安装位置](docs/images/installer-folder.png) | ![选项](docs/images/installer-tasks.png) |
+
+- 安装到当前用户目录 `%LOCALAPPDATA%\Programs\Kiro IP Guard`，不需要管理员权限，自动更新照常可用。
+- **「开机自动启动」默认勾选**：登录 Windows 后静默驻留系统托盘。
+- 「创建桌面快捷方式」默认勾选；开始菜单里有「Kiro IP Guard」和「Kiro IP Guard 设置」。
+- 卸载：系统设置 → 应用 → Kiro IP Guard。卸载时会删除开机自启，并询问是否同时删除 `%APPDATA%\KiroIPGuard` 里的配置和日志。
+
+### 便携版 ZIP
+
+`KiroIPGuard-Windows-x64-onefile-v<版本>.zip`（Windows）和 macOS 的 ZIP 里是单文件程序，另带 `Run`、`Settings`、`Enable-Autostart`、`Disable-Autostart` 几个启动脚本。
+
+### 源码运行
+
+需要 Python 3.10 或更新版本；读取 Codex 的 TOML 配置需要 3.11 或更新。
 
 ```powershell
-cd D:\tmp\kiro-ip-guard
+# Windows
 py -m venv .venv
 .venv\Scripts\python -m pip install -r requirements.txt
 .venv\Scripts\python -m ip_guard
 ```
 
-### macOS
-
 ```bash
-cd /path/to/kiro-ip-guard
+# macOS
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 .venv/bin/python -m ip_guard
 ```
 
-首次运行会自动创建配置。托盘图标中：绿色表示最近一次合规，红色表示不合规，黄色表示尚未检查或查询失败。
-双击托盘图标或右键选择“打开设置…”即可进入图形配置窗口。
-
-首次安装依赖后，也可以直接双击项目根目录的一键脚本：
-
-- Windows：`启动监控.cmd`、`打开设置.cmd`、`开启开机启动.cmd`、`关闭开机启动.cmd`
-- macOS：对应的 `*-macOS.command` 文件；首次使用前需要为这些文件和 `scripts/macos/*.sh` 添加执行权限
-
-## 图形化设置
-
-设置窗口分为“策略与监控”“启动与更新”“查询源”“检测结果”四个标签页，可修改：
-
-- 在“启动与更新”中切换中文、English 或跟随系统语言，并启用/停用 GitHub Releases 自动检查。
-
-- 开启/暂停后台监控、策略检查间隔、同一 IP 的地区缓存时间和网络超时。
-- 在“仅白名单”“仅黑名单”“组合模式”之间切换。
-- 国家/地区白名单及黑名单。
-- IP/CIDR 黑名单和需要终止的进程名。
-- 查询失败时是否故障关闭。
-- 开启或关闭“要求系统代理或 TUN/VPN 已实际启用”；默认开启。
-- 配置常见代理工具进程名和监听端口；这些字段用于辅助诊断，不单独作为代理启用依据。
-- 查看、开启或关闭当前用户的开机启动。
-- 在“查询源”页选择推荐的“自动选择”，或手动固定为“始终本机直连”“系统代理出口”。
-- SKK、ipwho.is、ipapi.co、Net.Coffee 等查询源。
-- 默认检测 `claude.ai` 和 `api.anthropic.com` 的实际访问路径，识别按域名分流。
-
-点击“测试当前 IP（不终止进程）”会查询多家来源并显示判断结果，不会结束 Kiro。后台每个检查周期都会重新获取
-当前出口 IP；托盘菜单的“立即检查（刷新地区缓存）”还会绕过该 IP 已有的地区缓存。点击“保存”后，后台托盘程序
-会在约 2 秒内自动加载配置；不需要重启。
-
-也可以不启动托盘，直接打开设置窗口：
-
-```powershell
-# Windows
-.venv\Scripts\pythonw.exe -m ip_guard --settings
-```
-
-```bash
-# macOS
-.venv/bin/python -m ip_guard --settings
-```
-
 > [!NOTE]
-> Tkinter 通常随 Windows 和 python.org 的 macOS Python 一起安装。如果 macOS 使用的 Python 未包含 Tk，
-> 请先通过该 Python 发行版的包管理方式安装 Tk 支持。
+> Tkinter 通常随 Windows 和 python.org 的 macOS Python 一起安装。如果 macOS 上的 Python 没有 Tk，请先用该 Python 发行版的方式装上 Tk 支持。
+
+## 启动方式
+
+| 怎么启动 | 会看到什么 |
+| --- | --- |
+| 手动打开（安装后首次启动、双击桌面或开始菜单快捷方式） | 弹出设置界面，同时在托盘后台守护 |
+| 开机自启（`--autostart`） | 什么都不弹，静默驻留托盘 |
+| 托盘已在运行时再打开 | 只弹设置界面，不会出现第二个托盘图标 |
+| 设置窗口已经开着 | 把已开的窗口切到前台，不会再开一个 |
+
+左键托盘图标随时打开设置界面。托盘图标颜色：绿色表示合规，红色表示不合规，黄色表示还没检查或查询失败。托盘菜单有「开启监控」「打开设置…」「立即检查（刷新地区缓存）」「重新加载配置」「打开配置目录」「检查更新…」「安装更新」（有新版本时出现）「退出」。
+
+## IP 守护
+
+设置窗口左侧是「IP 守护」（策略与监控、检测结果、查询源、启动与更新）和「AI 配置」菜单。启用时，「模型检测」排在「AI 配置」末尾。「反馈意见」固定在最下方。顶部横幅显示监控状态和开机启动状态。
+
+![策略与监控](docs/images/settings-policy.png)
+
+- 代理状态和 IP 策略是 **AND 联合判断**：即使 IP 显示在美国，要求的代理 / TUN 没开也算不合规。只有代理工具进程在跑、端口在监听，不算代理已启用。
+- 兼容 Clash/Mihomo、V2Ray/Xray、sing-box、Shadowsocks、Hiddify、NekoRay/NekoBox、Trojan、WireGuard、WARP、Tailscale 等常见工具；未知工具只要系统代理或 TUN/VPN 真的开着也能识别。
+- 策略模式：`allowlist`（仅白名单）、`blocklist`（仅黑名单）、`combined`（先黑名单再白名单，默认）。国家/地区用 ISO 代码，也可以按 IP 或 CIDR 网段拉黑。
+- 每次检查（默认每秒一次）都重新获取当前出口 IP，**当前出口 IP 不缓存**；只缓存「某个 IP → 地区」的结果 600 秒。
+- 默认守护以下程序（Windows / macOS 都覆盖）：
+  - **Kiro IDE**：`kiro.exe`；`Kiro.app` 内全部进程（含 `Kiro Helper`）。
+  - **Kiro CLI**：`kiro-cli`、`kiro-cli-chat`、`kiro-cli-term`；Windows `%LOCALAPPDATA%\Kiro-Cli\*`；macOS `~/.local/bin`、`Kiro CLI.app`、`~/.local/share/kiro-cli/*`。
+  - **KiroCrew**：`KiroCrew.exe` 及 `Program Files\KiroCrew\*`（含内置后端 python/uv）；macOS `KiroCrew.app` 内全部进程。
+  - **Claude Code**：`~/.local/bin/claude(.exe)`、`~/.local/share/claude/*`、旧版 `~/.claude/bin|local`、Claude Desktop 内置副本、npm 版（`node` 运行的 `@anthropic-ai/claude-code`）。
+  - **Claude Desktop**：Windows `%LOCALAPPDATA%\AnthropicClaude\*` 与 MSIX `WindowsApps\Claude_*`；macOS `Claude.app` 内全部进程。
+- 匹配规则：普通条目按进程名精确匹配；含 `/`、`*`、`?` 的条目按可执行文件完整路径通配匹配；`cmdline:<通配>` 只匹配 node / bun 进程的命令行。
+- 默认查询失败时不结束进程；开启 `fail_closed`（故障关闭）后会结束，但断网时有误杀风险。
+
+## 公网 IP 检测方式
+
+![查询源 – STUN](docs/images/settings-providers-stun.png)
+
+一共三种来源，地区都用同一个 GeoIP 数据判断：先查本地库，本地库没有记录时才用在线补充源。所有观测到的出口都要合规。
+
+| 来源 | 怎么查 | 什么时候参与判断 |
+| --- | --- | --- |
+| 网页查询源 | `www.cloudflare.com/cdn-cgi/trace`、`cloudflare.com/cdn-cgi/trace`、`ipinfo.io/json`，后面是 `ip.api.skk.moe`、`ipwho.is`、`ipapi.co`，同时查询 | 每次检查 |
+| Claude 实际路径 | `claude.ai`、`api.anthropic.com` 的 trace：Claude 流量实际从哪里出去 | 每次检查 |
+| STUN | `stun.cloudflare.com:3478`，走 UDP；系统代理开着时经代理的 SOCKS5 UDP 转发 | 见下方三档 |
+
+- **检测线路** `auto`（默认）：系统代理开着时走代理，否则直连（TUN/VPN 路由照样生效）。`direct`、`system_proxy` 是手动固定的模式。
+- 查询源都用域名地址，不用 `1.1.1.1`：这个地址在很多网络里被屏蔽或被本地设备占用，而且代理规则大多按域名分流。
+- 「检测结果」页会列出这次没响应的查询源，被代理规则拦掉的可以删掉。
+- **STUN 三档用法**：
+  - **备用**（默认）：网页查询源全部失败时，改用 STUN 出口 + GeoIP 判断，不再直接算「无法确认」，开着 `fail_closed` 也不会因为网页查询被拦而误杀 Kiro；
+  - **参与判断**：每次都查，STUN 出口不合规也会结束 Kiro（旧配置里 `stun_enabled: true` 会自动变成这一档）；
+  - **关闭**：只在「检测结果」页显示。
+- 代理按域名分流时，不同 STUN 服务器可能走不同节点（例如 `stun.l.google.com:19302`）。选「参与判断」时只用和 Kiro 同线路的服务器。
+- GeoIP 本地库：[Loyalsoldier/geoip](https://github.com/Loyalsoldier/geoip) 的 `Country-without-asn.mmdb`，首次运行自动下载，默认每 2 天更新一次，也可以改成按小时间隔、每周或每月更新；也可以换成 Clash/mihomo 的 `Country.mmdb` 等 GeoLite2 兼容文件。在线补充源默认是 Net.Coffee。
+
+## AI 配置管理
+
+「AI 配置」这组页面整合了 kiro-setting-manager：Kiro、Claude Code、Codex 的 hook、steering / 规则、skill、MCP 服务器和 agent，全局和每个项目都能看。以各工具自己的配置文件为准。
+
+![AI 配置总览](docs/images/ai-overview.png)
+
+| 页面 | 内容 |
+| --- | --- |
+| 总览 | 每个项目用了哪几家工具、各类配置各有几个、检查出几个问题；双击进入项目 |
+| 项目配置 / 全局配置 | 实际生效的全部配置，可按类型、工具筛选：启用 / 停用、旧格式 `.kiro.hook` 迁移成 v1、打开文件 |
+| 问题检查 | 与 `ksm doctor` 相同：文件读不了、旧格式 hook、trigger 拼错、脚本不存在、Windows 上用 `python3`、steering 缺 `fileMatchPattern`、skill 没写 description、明文密钥 |
+| 迁移到 Kiro | 见下一节 |
+| MCP Hub | 一键切到 Hub / 同步 / 还原直连，启动、停止、开机自启，进程内存 |
+| 修改记录 | 在这里、KiroCrew 应用和 `ksm` 命令行写过的每一次修改，都能撤销 |
+| 扫描设置 | 扫描目录、扫描深度、跳过的目录、手动添加的项目、备份保留天数、Hub 用的 Python |
+
+![项目配置](docs/images/ai-project.png)
+
+| 问题检查 | 修改记录 |
+| --- | --- |
+| ![问题检查](docs/images/ai-problems.png) | ![修改记录](docs/images/ai-history.png) |
+
+- 每次写入都先显示 diff，写前自动备份，可以撤销。
+- 只写配置文件：`.kiro/`、`.claude/`、`.codex/`、`.agents/`、`AGENTS.md`、`CLAUDE.md`、`.mcp.json` 和家目录里对应的配置文件。`~/.claude.json` 只读。
+- 列表、diff 和详情里的密钥一律显示成 `●●●●`。
+- 数据目录 `~/.kiro/crew/apps/kiro-setting-manager/data` 与 KiroCrew 应用、`ksm` 命令行共用（环境变量 `KSM_DATA` 可改），修改记录和撤销是同一份。
+
+## 迁移到 Kiro
+
+![迁移到 Kiro](docs/images/ai-migrate.png)
+
+**不需要安装这些工具**：只读取它们留在本机的配置文件，不会改动原文件。选一个工具，或者选「全部（本机检测到的工具）」，再选全局或某个项目，然后扫描。
+
+| 工具 | 全局 | 项目 | 能迁移的内容 |
+| --- | --- | --- | --- |
+| Claude Code | `~/.claude/`、`~/.claude.json` | `CLAUDE.md`、`.claude/`、`.mcp.json` | 规则、Skill、MCP、Hook、Agent |
+| OpenAI Codex | `~/.codex/`、`~/.agents/skills` | `AGENTS.override.md`、`.codex/`、`.agents/skills` | 规则、Skill、MCP、Hook |
+| Google Antigravity | `~/.gemini/config/`（rules、skills、agents、`mcp_config.json`、`hooks.json`）、`~/.gemini/AGENTS.md`、`GEMINI.md` | `GEMINI.md`、`.agents/` | 规则、Skill、MCP、Hook、Agent |
+| GitHub Copilot CLI | `~/.copilot/`（`copilot-instructions.md`、`instructions/`、`agents/`、`skills/`、`mcp-config.json`） | `.github/`（同上，另有 `hooks/`、`mcp.json`） | 规则、Skill、MCP、Hook、Agent |
+| DeepSeek Harness | `~/.dsh/`（`AGENTS.md`、`skills/`、`cordis.patch.yml` 与 `profiles/*/cordis.patch.yml` 里的 dsh-mcp-client） | `.dsh/` | 规则、Skill、MCP |
+| goose | `~/.config/goose/`（Windows：`%APPDATA%\Block\goose\config`）：`.goosehints`、`config.yaml` 的 extensions | `.goosehints` | 规则、MCP |
+| MiMo Code | `~/.config/mimocode/` | `.mimocode/` | 规则、Skill、MCP、Agent |
+| OpenCode | `~/.config/opencode/`（`opencode.json(c)` 的 `mcp`、`AGENTS.md`、`agent(s)/`、`skill(s)/`） | `opencode.json(c)`、`.opencode/` | 规则、Skill、MCP、Agent |
+| Pi | `~/.pi/agent/`（`AGENTS.md`、`SYSTEM.md`、`APPEND_SYSTEM.md`、`prompts/`、`skills/`、`mcp.json`） | `.pi/` | 规则、提示词模板、Skill、MCP |
+| 自定义目录 | 任选一个目录，按上面任意一种结构读取 | | 全部 |
+
+各工具的配置位置参考了各自的官方文档和 [cc-switch](https://github.com/farion1231/cc-switch) 用户手册。
+
+- **状态**：「新建」；「内容相同」（自动跳过）；「内容不同」——点「查看差异」和 Kiro 现有版本对比，确实要替换时再勾选「覆盖」。
+- **规则 → `.kiro/steering/*.md`**：始终生效的写成 `inclusion: always`；只对部分文件生效的（Claude `paths`、Copilot `applyTo`、Antigravity `trigger: glob`）写成 `fileMatch`；Antigravity 的 `model_decision` 写成 `auto`；手动的保持 `manual`。项目根目录的 `AGENTS.md` Kiro 本来就会读，不再复制。Pi 的提示词模板转成手动规则，聊天里用 `#名字` 引用。
+- **Skill → `.kiro/skills/<名>/`**：脚本等附带文件原样复制。
+- **MCP → `.kiro/settings/mcp.json`**：`command` / `args` / `env` 或 `url` / `headers`。OpenCode 的命令数组拆成 command + args，`{env:NAME}` 换成 `${NAME}`；goose 存在钥匙串里的 `env_keys` 写成 `${VAR}`；内置扩展、OAuth 登录、SSE 传输会单独提示。全局迁移在 Hub 模式下写 `all-mcp.json` 并重新生成 `mcp.json`。
+- **Hook → `.kiro/hooks/<来源>-*.json`**（v1）：Claude Code / Codex 的 `hooks` 和 Copilot CLI 的 `.github/hooks/*.json`；Kiro 没有对应时机的（如 `Notification`、`errorOccurred`）会提示。
+- **Agent → `.kiro/agents/*.md`**：保留 name、description 和提示词；`tools`、`model` 等字段会提示没有搬过来。
+
+![写入前的差异预览](docs/images/ai-migrate-diff.png)
+
+## MCP Hub
+
+![MCP Hub](docs/images/ai-mcp-hub.png)
+
+不用 Hub 时，每开一个 Kiro / KiroCrew 会话，所有 stdio MCP 服务器都会再启动一份。Hub 模式下每个服务器只跑一份，所有会话共用：第一次调用时才启动，闲置后自动停。
+
+- 你维护 `~/.kiro/settings/all-mcp.json`，`~/.kiro/settings/mcp.json` 由它生成（服务器变成 `http://127.0.0.1:18790/mcp/<名字>`）。
+- 服务器名、工具名、开关（`disabled`、`autoApprove`、`disabledTools`、`timeout`）都不变。需要各自打开浏览器或依赖会话工作目录的服务器（如 playwright）保持直连。
+- 「一键切到 Hub」「同步」「还原直连」都先给 diff，可以撤销。Hub 需要一个装了 `mcp` 包的 Python（`pip install mcp`），只监听 127.0.0.1。
+
+## 模型检测
+
+![模型检测](docs/images/tool-model-check-zh.png)
+
+「AI 配置 → 模型检测」或托盘「模型检测（ModelTrace）」在设置窗口内运行 [ModelTrace](https://github.com/xqy2006/ModelTrace)（xqy2006，MIT），不打开浏览器、不需要 API Key。检测使用内置指纹库，回答不上传、不保存到文件。
+
+1. 逐题点击「复制题目」。同一模型、同一推理强度，每题新开一个对话。为匹配参考数据，题目保留上游原文。
+2. 将每次的完整回答粘贴到对应题目，点「本地检测」。报告列出模型家族、候选概率和未知来源概率；证据不足会显示「暂不归因」。结果仅供参考。
+3. 点「更新指纹库」可手动检查。开启应用更新检查时，每个设置窗口首次进入该页也会检查（上次成功后 24 小时内跳过）。只下载 [JSON 指纹数据](https://xqy2006.github.io/ModelTrace/data/unified_bank.json)，经兼容性和试算验证后才替换缓存。离线或更新失败仍使用可用的本地库，算法随应用升级。
+
+## 反馈意见
+
+![反馈意见](docs/images/feedback-zh.png)
+
+点击左下角「反馈意见」，查看反馈方式并确认公开可见性和脱敏要求。点击「前往 GitHub Issues 反馈」后可在[问题列表](https://github.com/liu294100/kiro-ip-guard/issues)搜索、评论或新建反馈。程序不会代发或附加日志、配置和截图。
+
+## 自动更新
+
+![启动与更新](docs/images/settings-startup.png)
+
+- 启动后不久检查一次 [GitHub Releases](https://github.com/liu294100/kiro-ip-guard/releases)，之后每 30 分钟检查一次。
+- **后台自动升级是静默的**：不弹窗口，只在新版本启动前提示一次。
+- **手动更新**（本页「立即更新」或托盘「安装更新」）显示进度条、百分比、速度和剩余时间。
+- 安装版会下载新的 `Setup.exe`，校验 SHA-256 后静默覆盖安装（保留首次安装时选的开机自启等选项），完成后自动重启到托盘；便携版直接替换 exe。
 
 ## 配置
 
-配置文件默认位置：
-
-- Windows：`%APPDATA%\KiroIPGuard\config.json`
-- macOS：`~/Library/Application Support/KiroIPGuard/config.json`
-
-也可以用 `--config` 指定其他路径。推荐通过托盘的“打开设置…”修改；程序仍保留“打开配置目录”和
-“重新加载配置”供高级用户使用。外部修改 JSON 后，后台也会在约 2 秒内自动重载。完整示例见
-`config.example.json`。
+配置文件位置：Windows `%APPDATA%\KiroIPGuard\config.json`，macOS `~/Library/Application Support/KiroIPGuard/config.json`；也可以用 `--config` 指定。在设置窗口点「保存」后，正在运行的托盘程序约 2 秒内自动应用，不用重启。完整示例见 `config.example.json`。
 
 | 配置项 | 默认值 | 说明 |
-|:-------|:------:|:-----|
-| `enabled` | `true` | 是否启动周期监控 |
+| --- | --- | --- |
+| `enabled` | `true` | 是否开启后台监控 |
 | `policy_mode` | `combined` | `allowlist`、`blocklist` 或 `combined` |
-| `config_version` | `2` | 配置格式版本；旧版默认 `direct` 会在首次加载时自动迁移为 `auto` |
-| `ip_query_network_mode` | `auto` | `auto` 在系统代理启用时查代理出口，否则走直连/TUN 路由；另两项为手动固定模式 |
-| `geo_lookup_mode` | `local` | `local`：本地 mmdb 优先，缺失或未命中时回退到 `geo_providers`；`api`：只用 `geo_providers` |
-| `geoip_db_path` | `""` | 留空时使用配置目录下自动下载、按更新计划刷新的 `Country-without-asn.mmdb`；也可填 Clash/mihomo 的 `Country.mmdb` 等 GeoLite2 兼容文件（自定义文件不会自动更新） |
-| `geoip_update_mode` | `"interval"` | 默认库的更新方式：`interval` 按间隔，`weekly` 每周，`monthly` 每月 |
-| `geoip_update_interval_hours` | `48` | `interval` 模式下文件超过多少小时就更新（48 = 2 天，168 = 7 天），1～8760 |
-| `geoip_update_time` | `"04:00"` | `weekly` / `monthly` 模式的更新时间，`HH:MM`，本机时间 |
-| `geoip_update_weekday` | `5` | `weekly` / `monthly` 模式的星期，1 = 周一 … 7 = 周日 |
-| `geoip_update_week_of_month` | `1` | `monthly` 模式取当月第几个该星期，1～4，`5` 表示最后一个 |
-| `language` | `auto` | `zh-CN`、`en` 或 `auto`（跟随系统语言） |
-| `check_updates` | `true` | 启动后及每 2 小时检查一次 GitHub Releases；失败不影响防护 |
-| `check_interval_seconds` | `1` | 策略检查周期，最小 1 秒；每次都会重新判断是否合规 |
-| `cache_ttl_seconds` | `600` | 同一 IP 对应的 GeoIP/地区缓存秒数；当前出口 IP 不缓存；`0` 禁用地区缓存 |
-| `allowed_country_codes` | `["US"]` | ISO 3166-1 alpha-2 白名单；空数组表示不限制 |
-| `blocked_country_codes` | `CN/CU/HK/IR/KP/MO/RU/SY` | 中国大陆、古巴、香港、伊朗、北韩、澳门、俄罗斯、叙利亚参考黑名单 |
-| `blocked_ip_networks` | `[]` | IP/CIDR 黑名单，例如 `203.0.113.0/24` |
-| `process_names` | Kiro / Kiro CLI / KiroCrew / Claude Code / Claude Desktop | 不区分大小写；普通条目精确匹配进程名，含 `/`、`*` 的按完整路径通配，`cmdline:` 匹配 node/bun 命令行。旧版默认列表升级时自动替换，自定义列表保留 |
-| `fail_closed` | `false` | `true` 时无法确认代理状态或所有 IP 查询源失败也终止 Kiro；启用前请评估误杀风险 |
-| `clash_required` | `true` | 是否要求系统代理或 TUN/VPN 实际启用；字段名为兼容旧配置而保留 |
-| `clash_process_names` | 常见代理工具名称 | 辅助显示运行中的工具；未知工具仍可通过系统代理/TUN 识别 |
-| `clash_proxy_ports` | 常见 HTTP/SOCKS 端口 | 仅用于诊断匹配进程的监听端口，不作为代理已启用的依据 |
-| `claude_route_checks_enabled` | `true` | 自动检测 Claude 与 Anthropic 域名的实际出口 |
-| `providers` | SKK、ipwho.is、ipapi.co、Claude、Anthropic | 每次检查并发获取当前公网出口 IP |
-| `geo_providers` | Net.Coffee | 为每个出口补充地区，URL 中用 `{ip}` 占位 |
-| `stun_enabled` | `false` | STUN 出口是否参与策略判断；开启后 STUN 出口不合规也会终止 Kiro，全部 STUN 服务器失败按“无法确认”处理 |
-| `stun_servers` | `["stun.cloudflare.com:3478"]` | 可选的 STUN 服务器列表，`host:port`，默认端口 3478 |
-| `stun_active_servers` | `["stun.cloudflare.com:3478"]` | 实际生效的服务器（`stun_servers` 的子集，可多选，每个单独检测） |
-| `stun_socks_proxy` | `""` | 代理模式下 STUN 使用的 SOCKS5 端点；留空时自动选择：先试系统代理端口，再试检测到的代理工具在 `clash_proxy_ports` 上监听的端口，用第一个支持 SOCKS5 UDP 的 |
+| `allowed_country_codes` | `["US"]` | 白名单（ISO 3166-1 alpha-2）；空数组表示不启用白名单 |
+| `blocked_country_codes` | `CN/CU/HK/IR/KP/MO/RU/SY` | 黑名单 |
+| `blocked_ip_networks` | `[]` | IP / CIDR 黑名单，例如 `203.0.113.0/24` |
+| `clash_required` | `true` | 要求系统代理或 TUN/VPN 实际启用（字段名为兼容旧配置保留） |
+| `clash_process_names` / `clash_proxy_ports` | 常见代理工具 / 端口 | 只用于诊断，不作为代理已启用的依据 |
+| `ip_query_network_mode` | `auto` | `auto`、`direct` 或 `system_proxy` |
+| `providers` | Cloudflare trace ×2、ipinfo.io、SKK、ipwho.is、ipapi.co | 公网 IP 查询源；仍是旧默认列表的配置会自动换成新列表 |
+| `claude_route_checks_enabled` | `true` | 同时检测 `claude.ai`、`api.anthropic.com` 的实际出口 |
+| `geo_lookup_mode` | `local` | `local`（本地库优先）或 `api`（只用在线接口） |
+| `geo_providers` | Net.Coffee | 在线 GeoIP 补充源，URL 里用 `{ip}` 占位 |
+| `geoip_db_path` | `""` | 自定义 GeoLite2 兼容文件；留空用自动下载、按计划更新的默认库 |
+| `geoip_update_mode` | `interval` | `interval`（`geoip_update_interval_hours`，默认 48）、`weekly` 或 `monthly` |
+| `stun_mode` | `fallback` | `fallback`（备用）、`always`（参与判断）或 `off`（关闭） |
+| `stun_servers` / `stun_active_servers` | `stun.cloudflare.com:3478` | 可选的 STUN 服务器 / 实际生效的服务器 |
+| `stun_socks_proxy` | `""` | STUN 用的 SOCKS5 端点；留空自动选择支持 UDP 转发的代理端口 |
+| `check_interval_seconds` | `1` | 检查周期（秒） |
+| `cache_ttl_seconds` | `600` | 「IP → 地区」缓存秒数；`0` 关闭缓存 |
+| `request_timeout_seconds` | `8` | 网络超时（秒） |
+| `fail_closed` | `false` | 无法确认时也结束 Kiro；开启前请评估误杀风险 |
+| `process_names` | Kiro / Kiro CLI / KiroCrew / Claude Code / Claude Desktop | 守护的进程；旧版默认列表升级时自动替换，自定义列表保留 |
+| `language` | `auto` | `auto`、`zh-CN` 或 `en` |
+| `check_updates` / `auto_install_updates` | `true` / `true` | 检查更新 / 后台静默自动升级 |
 
-STUN 线路与 `ip_query_network_mode` 的实际结果一致：系统代理启用时，通过代理的 SOCKS5 UDP 转发发送请求（代理按 STUN
-域名套用分流规则）；否则直接发送 UDP，TUN 规则仍生效。STUN 只反映访问该 STUN 服务器时的线路，不一定等于 Kiro 访问
-AWS/Anthropic 的线路，因此默认关闭，仅在“检测结果”页显示。
-
-默认黑名单使用 `CN`、`HK`、`MO`、`RU`、`IR`、`KP`、`SY`、`CU`。官方页面给出了支持列表而不是完整的
-“受制裁地区黑名单”，因此程序没有猜测“其他地区”。如政策更新，请显式增删 ISO 代码。
-
-三种策略模式：
-
-- `allowlist`：只检查国家/地区白名单，忽略国家、IP 和 CIDR 黑名单字段。
-- `blocklist`：只检查国家、IP 和 CIDR 黑名单，忽略白名单字段。
-- `combined`：先检查黑名单，再检查白名单；这是默认模式。
-
-多个查询域名可能因代理分流观察到不同出口；程序要求所有成功观测到的出口均合规。默认还要求
-`clash_required=true`（字段名为兼容旧配置而保留）：必须检测到以下至少一种真实代理信号：可连接的 OS 系统代理端点，
-或活动 TUN/VPN 网卡。匹配进程和监听端口只用于诊断，**不会再单独判定代理已启用**。因此客户端进程仍驻留、
-但系统代理和 TUN 都已关闭时，会按未启用处理并自动查询直连出口。
-
-每隔 `check_interval_seconds` 秒都会重新访问公网 IP 来源，**当前出口 IP 永不缓存**。获取当前 IP 后，再按 IP 地址读取
-GeoIP/地区缓存；IP 发生变化时会立即为新 IP 查询地区，切回旧 IP 时才可能复用该旧 IP 自己的缓存。缓存时间由
-`cache_ttl_seconds` 控制。IP 查询或代理状态无法确认时，才按 `fail_closed` 决定是否终止进程；明确检测到代理
-未启用时属于不合规，不受 `fail_closed=false` 影响。
-
-示例：只允许美国和加拿大，同时明确阻止一个网段：
+示例：只允许美国和加拿大，同时禁止一个网段：
 
 ```json
 {
@@ -190,164 +260,75 @@ GeoIP/地区缓存；IP 发生变化时会立即为新 IP 查询地区，切回�
 ```
 
 > [!CAUTION]
-> `fail_closed=true` 会在断网、DNS 故障、查询服务限流或服务不可用时终止 Kiro。默认保持 `false` 更能避免误杀。
+> `fail_closed=true` 会在断网、DNS 故障、查询服务限流或不可用时结束 Kiro。STUN 选「备用」能减少这种情况，但默认保持 `false` 更不容易误杀。
 
 ## 线路切换排查
 
-1. 确认窗口标题为 **Kiro IP Guard v1.4.0**；先退出所有旧托盘实例，再启动新版本。
-2. 打开“检测结果”标签，点击“检测当前出口（不终止进程）”，先查看顶部代理状态。
-3. 开启系统代理时应显示可连接的代理端点；使用 TUN/VPN 时应显示活动网卡。工具进程和端口仅供诊断。
-4. 再查看 `claude.ai`、`api.anthropic.com` 和普通查询域名看到的本机公网出口 IP。这些接口返回请求方 IP，
-   不是查询网站或 Claude 服务器自身的 IP。
-5. 如果客户端按钮已关闭但仍显示“系统代理”，请检查 Windows“设置 → 网络和 Internet → 代理”；程序读取的是操作系统真实代理状态。
-6. 只有代理状态与 IP 策略均合规才会放行；如果线路出口不符合策略，仍会终止 Kiro。
-7. 推荐选择“自动选择”：存在可连接的系统代理时使用 `system_proxy`；否则使用 `direct`。TUN/VPN 属于系统路由，
-   因而在 `direct` 下仍会经过 TUN/VPN。可临时使用两个手动模式排障。
+1. 打开「检测结果」页，点「检测当前出口（不终止进程）」，先看上方的代理状态：开着系统代理时应显示可连接的代理端点，用 TUN/VPN 时应显示活动网卡。代理工具进程和端口只用于诊断。
+2. 再看 `claude.ai`、`api.anthropic.com` 和各查询源看到的本机公网出口 IP。这些接口返回的是请求方（本机出口）的 IP，不是网站服务器的 IP。
+3. 有查询源一直没响应时，页面底部会列出来；多半是被代理规则拦了，可以在「查询源」页删掉。
+4. 代理客户端里已经关了系统代理却还显示「系统代理」，请检查 Windows「设置 → 网络和 Internet → 代理」；程序读的是操作系统真实的代理状态，不用 `HTTP_PROXY`、`HTTPS_PROXY` 环境变量判断。
+5. 推荐用「自动选择」线路：有可连接的系统代理时走代理，否则直连；TUN/VPN 属于系统路由，直连模式下照样经过 TUN/VPN。排查时可以临时切到两个手动模式。
 
-Windows 自动模式直接读取当前用户注册表的系统代理开关，不使用 `HTTP_PROXY`、`HTTPS_PROXY` 环境变量作为启用依据。
-`direct` 模式通过 `ProxyHandler({})` 明确忽略环境变量和系统 HTTP(S) 代理；`system_proxy` 模式则在每次请求时
-重新读取最新代理配置。这里的“本机公网 IP”指本机按所选网络模式访问对应域名时，对方看到的公网出口。
-
-## 命令行检查
-
-只检查并显示结果，不终止任何进程：
+## 命令行
 
 ```powershell
-.venv\Scripts\python -m ip_guard --check-only
+KiroIPGuard.exe --check-only      # 检查一次，不结束任何进程
+KiroIPGuard.exe --once            # 检查一次并执行策略
+KiroIPGuard.exe --settings        # 打开设置窗口
+KiroIPGuard.exe --install-update  # 打开设置窗口并显示进度安装最新版本
+KiroIPGuard.exe --install-autostart / --remove-autostart
+KiroIPGuard.exe --autostart       # 静默驻留托盘（开机自启用的就是这个参数）
 ```
 
-检查一次并执行终止策略：
+源码运行时改用 `python -m ip_guard <参数>`。退出码：`0` 合规、`2` 不合规、`3` 无法确认。
+
+开机自启的位置：安装版写当前用户注册表 Run 项 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\KiroIPGuard`（和安装程序写的是同一项）；源码模式写「启动」文件夹；macOS 写 `~/Library/LaunchAgents/com.local.kiro-ip-guard.plist`。便携版和源码模式记录的是当前程序位置，移动后请重新开启一次。
+
+## 打包与发布
+
+Windows 和 macOS 共用根目录的 `build_feat.cfg`。`[features]` 下的 `model_trace = true` 默认开启。改为 `false` 后重新打包，设置和托盘入口、本地检测模块、NumPy 及指纹库均不打入成品。安装后在程序旁放同名文件不能重新开启。「反馈意见」不受此开关影响。
 
 ```powershell
-.venv\Scripts\python -m ip_guard --once
-```
-
-退出码：`0` 合规、`2` 不合规、`3` 查询失败。
-
-## 运行方式与开机自启
-
-“开启后台监控”和“开启开机启动”是两个独立设置：
-
-- **手动运行模式**：只在本次登录会话启动托盘，不写系统启动项。
-- **开机启动模式**：用户登录后自动启动托盘；仍需保持配置中的“开启后台监控”已勾选。
-- **暂停监控**：程序和托盘仍驻留，但不查询 IP，也不终止 Kiro。
-
-最方便的方式是在 GUI 的“启动方式”标签页点击“开启开机启动”或“关闭开机启动”。也可以使用脚本：
-
-| 操作 | Windows | macOS |
-|:-----|:--------|:------|
-| 手动后台运行 | `scripts\windows\start-manual.cmd` | `scripts/macos/start-manual.sh` |
-| 打开图形设置 | `scripts\windows\open-settings.cmd` | `scripts/macos/open-settings.sh` |
-| 开启开机启动 | `scripts\windows\install-autostart.cmd` | `scripts/macos/install-autostart.sh` |
-| 关闭开机启动 | `scripts\windows\remove-autostart.cmd` | `scripts/macos/remove-autostart.sh` |
-| 整理 Windows 发布 ZIP | `scripts\windows\package-release.ps1` | 在 macOS 构建后自行归档 `.app` |
-
-macOS 首次使用脚本前执行：
-
-```bash
-chmod +x scripts/macos/*.sh
-```
-
-这些脚本按以下顺序自动选择运行目标：
-
-1. 环境变量 `KIRO_IP_GUARD_EXE` 指定的可执行文件。
-2. `dist` 中的 `onefile` 产物。
-3. `dist` 中的 macOS `.app` 内部可执行文件。
-4. 项目 `.venv` 中的 Python 源码模式。
-
-因此打包后无需修改脚本。若可执行文件位于自定义目录，可以先设置环境变量：
-
-```powershell
-$env:KIRO_IP_GUARD_EXE = "C:\Tools\KiroIPGuard.exe"
-scripts\windows\start-manual.cmd
-```
-
-```bash
-export KIRO_IP_GUARD_EXE="/Applications/KiroIPGuard.app/Contents/MacOS/KiroIPGuard"
-scripts/macos/start-manual.sh
-```
-
-也可以直接使用 CLI：
-
-```powershell
-.venv\Scripts\python -m ip_guard --install-autostart
-.venv\Scripts\python -m ip_guard --remove-autostart
-```
-
-Windows 会写入当前用户 Startup 目录；macOS 会写入
-`~/Library/LaunchAgents/com.local.kiro-ip-guard.plist`。自启项会记录当前源码环境或打包程序的绝对路径，移动程序后需重新安装。
-
-## 打包为独立程序
-
-在对应操作系统上，可直接使用项目根目录的一键 Release 脚本构建 `onefile`，再生成带版本号的 ZIP 到 `release/`；不传版本号时自动读取 `ip_guard/__init__.py` 中的 `__version__`：
-
-```powershell
-# Windows
+# Windows：单文件 exe → 便携版 ZIP → Setup.exe（找不到 Inno Setup 6 时自动为当前用户安装）
 release.bat
-# 指定发布版本
-release.bat 1.4.0
+# 指定版本
+release.bat 1.9.0
+# 只打安装包
+powershell -File scripts\windows\build-installer.ps1 -InstallInnoSetup
 ```
 
 ```bash
-# macOS
+# macOS（必须在 macOS 上构建）
 chmod +x release.sh scripts/macos/*.sh
 ./release.sh
-# 指定发布版本
-./release.sh 1.4.0
 ```
 
-Windows：
+产物都在 `release/`。安装向导的配图由 `scripts/windows/generate_installer_art.py` 生成。
 
-```powershell
-scripts\windows\build.cmd
-```
+README 截图（`docs/images/`，仅 Windows）用 `scripts\docs\screenshots.cmd` 重新截取，参数 `ui`、`installer` 或不带参数截全部：
+- 设置窗口用 `scripts/docs/demo_env.py` 生成的演示环境运行：假的用户目录、示例项目、文档专用 IP，Skill / MCP / 项目名自动打码，截图里不会出现本机信息，也不会改动本机真实配置。运行时保持窗口可见，约 1 分钟。
+- 安装向导截图需要先跑 `release.bat`，只打开向导截图，不会真的安装。
+- `tests/test_docs_demo.py` 会检查演示数据和代码保持一致。
 
-macOS 必须在 macOS 机器上构建：
+GitHub Actions：`ci.yml` 在 Windows 和 macOS 上编译并运行单元测试；`release.yml` 在推送 `v*` 标签时构建 ZIP 和 `Setup.exe`，生成 `SHA256SUMS` 并发布 GitHub Release。标签必须和 `ip_guard/__init__.py` 里的 `__version__` 一致。
 
 ```bash
-chmod +x scripts/macos/*.sh
-scripts/macos/build.sh
+git tag v1.9.0
+git push origin v1.9.0
 ```
 
-脚本会创建 `.venv`（若不存在）、安装 `requirements-build.txt` 中固定版本的依赖，并将产物写入 `dist`。
-Windows 构建会把 `assets/kiro-ip-guard.ico` 嵌入 EXE，并打包运行时 PNG；macOS 构建使用 ICNS。
-不同操作系统必须在对应系统上分别打包。建议先手动运行产物，确认托盘和设置窗口正常，再从该产物开启开机启动。
+本地验证：
 
-如果已经分别完成 Windows 的两种构建，也可以只整理可分发 ZIP：
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\package-release.ps1
-```
-
-输出位于 `release/`。Windows 包包含 `Run.cmd`、`Settings.cmd`、`Enable-Autostart.cmd`、
-`Disable-Autostart.cmd` 和使用说明；macOS 包包含 `.app`、使用说明和中英文 README。
-
-### GitHub Actions 自动发布
-
-`.github/workflows/ci.yml` 会在 push、pull request 和手动触发时，于 Windows 与 macOS 运行编译检查和单元测试。
-`.github/workflows/release.yml` 会在推送版本标签时构建 Windows x64 与 macOS runner 对应架构的 onefile ZIP，生成
-`SHA256SUMS` 并创建 GitHub Release。标签必须与 `ip_guard/__init__.py` 中的版本一致：
-
-```powershell
-git tag v1.4.0
-git push origin v1.4.0
-```
-
-自动更新只读取官方仓库 `liu294100/kiro-ip-guard` 的最新稳定 Release。程序不会下载或执行未经用户确认的文件，
-更新检查失败也不会参与 IP 合规判断。
-
-## 权限与隐私
-
-- 守卫通常只能终止同一用户拥有的进程。若 Kiro 以管理员/root 身份运行，守卫也需对应权限。
-- Clash 状态检查只读取本机进程名、TCP 监听、系统代理和网卡状态，不读取 Clash 配置、节点或流量内容。
-- 程序每个检查周期都会并发请求 SKK（`ip.api.skk.moe`）、ipwho.is、ipapi.co 获取当前出口，并把首次出现或地区缓存
-  过期的 IP 发送给 Net.Coffee（`ip.net.coffee`）查询地区；这些第三方会看到请求来源和/或待查询 IP。
-- 日志写在配置目录的 `kiro-ip-guard.log`，使用轮转方式，最多保留 3 个约 1 MB 的历史文件。
-- 程序不会修改代理、VPN、网络路由或 Kiro 文件，只在不合规时终止匹配进程。
-
-## 验证
-
-```powershell
+```bash
 python -m compileall -q ip_guard tests run_guard.py
 python -m unittest discover -s tests -v
 ```
+
+## 权限与隐私
+
+- 只读取本机进程名、TCP 监听、系统代理设置和网卡状态；不读取代理工具的配置、节点或流量内容，不修改代理、VPN、路由或 Kiro 程序文件。
+- 公网 IP 请求发给配置的查询源和 STUN 服务器；只有本地 GeoIP 库查不到时（或 `api` 模式下）才把 IP 发给在线 GeoIP 补充源。本地库从 GitHub 下载（jsDelivr 备用），并用发布的 SHA-256 校验。
+- AI 配置页面只读写上面列出的配置文件，每次写入都有 diff、备份和撤销。
+- 结束进程通常只能结束同一用户的进程；Kiro 以管理员 / root 身份运行时，守护程序也需要同样的权限。
+- 日志写在配置目录里，每天一个文件，保留 7 天，总共不超过 30 MB。

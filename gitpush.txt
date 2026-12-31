@@ -1,5 +1,4 @@
-git add CHANGELOG.md gitpush.txt ip_guard/__init__.py ip_guard/tray.py tests/test_tray_menu.py
-git commit -m "Bump version to 1.8.4: fix crash on start (tray menu handler arity)"
-git push
-git tag v1.8.4
-git push origin v1.8.4
+git add .github/workflows/ci.yml .github/workflows/release.yml CHANGELOG.md KiroIPGuard.spec README.md README_zh.md assets/installer build_feat.cfg docs/images gitpush.txt installer ip_guard release.bat requirements.txt scripts/docs scripts/macos/build.sh scripts/windows tests
+git commit -m "Bump version to 1.9.0: add AI config management, local ModelTrace, bilingual feedback and Windows installer"
+git tag v1.9.0
+git push --atomic origin main refs/tags/v1.9.0

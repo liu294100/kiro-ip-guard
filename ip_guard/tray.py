@@ -12,11 +12,12 @@ import pystray
 from PIL import Image, ImageDraw
 from pystray import Menu, MenuItem
 
-from . import __version__
+from . import __version__, features
 from .core import CheckResult, GuardService
 from .i18n import translate
-from .resources import icon_path
+from .resources import icon_path, request_model_trace
 from .update import (
+    SETTINGS_EXIT_ALREADY_OPEN,
     SETTINGS_EXIT_RESTART_FOR_UPDATE,
     ReleaseInfo,
     can_self_update,
@@ -24,6 +25,7 @@ from .update import (
     cleanup_previous_install,
     install_release,
     launch_installed,
+    uses_installer,
 )
 
 LOG = logging.getLogger("kiro_ip_guard")
@@ -36,8 +38,9 @@ _UPDATE_DISABLED_POLL_SECONDS = 60 * 60
 
 
 class TrayApplication:
-    def __init__(self, service: GuardService) -> None:
+    def __init__(self, service: GuardService, show_settings: bool = False) -> None:
         self.service = service
+        self._show_settings_on_start = show_settings
         self.service.on_result = self._on_result
         self._settings_lock = threading.Lock()
         self._update_lock = threading.Lock()
@@ -85,6 +88,9 @@ class TrayApplication:
         return image
 
     def _build_menu(self) -> Menu:
+        tools = ()
+        if features.MODEL_TRACE:
+            tools = (MenuItem(lambda _: self._t("模型检测（ModelTrace）"), self._open_model_trace), Menu.SEPARATOR)
         return Menu(
             MenuItem(lambda _: self._status_text(), None, enabled=False),
             Menu.SEPARATOR,
@@ -116,6 +122,7 @@ class TrayApplication:
                 visible=lambda _: self._latest_release is not None and self._self_update_supported,
             ),
             Menu.SEPARATOR,
+            *tools,
             MenuItem(lambda _: self._t("退出"), self._exit),
         )
 
@@ -131,7 +138,12 @@ class TrayApplication:
             name="update-checker",
             daemon=True,
         ).start()
-        self.icon.run()
+        self.icon.run(setup=self._on_icon_ready)
+
+    def _on_icon_ready(self, icon: pystray.Icon) -> None:
+        icon.visible = True
+        if self._show_settings_on_start:
+            self._launch_settings(install_update=False)
 
     def _status_text(self) -> str:
         prefix = self._t("运行中") if self.service.config.enabled else self._t("已暂停")
@@ -154,9 +166,14 @@ class TrayApplication:
     def _open_settings(self, icon: pystray.Icon, item: MenuItem) -> None:
         self._launch_settings(install_update=False)
 
-    def _launch_settings(self, install_update: bool = False) -> bool:
-        """Start the settings window. Returns False when one is already open."""
+    def _open_model_trace(self, icon: pystray.Icon, item: MenuItem) -> None:
+        self._launch_settings(model_trace=True)
+
+    def _launch_settings(self, install_update: bool = False, *, model_trace: bool = False) -> bool:
+        """Start settings or route ModelTrace to the existing window."""
         if not self._settings_lock.acquire(blocking=False):
+            if model_trace and request_model_trace(self.service.config_path):
+                return True
             self._notify(
                 self._t("设置窗口已经打开，可在“启动与更新”页点击“立即更新”。")
                 if install_update
@@ -165,6 +182,8 @@ class TrayApplication:
             )
             return False
         extra = ["--install-update"] if install_update else ["--settings"]
+        if model_trace:
+            extra.append("--model-trace")
 
         def worker() -> None:
             launch_failed = False
@@ -181,6 +200,11 @@ class TrayApplication:
                 self._settings_process = None
                 if returncode == SETTINGS_EXIT_RESTART_FOR_UPDATE:
                     self._restart_after_settings_update()
+                    return
+                if returncode == SETTINGS_EXIT_ALREADY_OPEN:
+                    # Another settings window (e.g. opened from a shortcut) was brought to the front.
+                    if install_update:
+                        self._notify(self._t("设置窗口已经打开，可在“启动与更新”页点击“立即更新”。"), "Kiro IP Guard")
                     return
                 if returncode == 0 and not self._installing:
                     self.service.reload_config()
@@ -207,11 +231,15 @@ class TrayApplication:
         self._installing = True
         self._update_stop_event.set()
         self.service.stop()
+        if target is not None and uses_installer(target):
+            # The settings window started Setup.exe; it restarts the program when done.
+            self.icon.stop()
+            return
         if target is not None:
             from .update import _current_target  # the .app bundle on macOS
 
             try:
-                launch_installed(_current_target() or target, arguments=[])
+                launch_installed(_current_target() or target, arguments=["--after-update"])
             except Exception as exc:
                 LOG.warning("Could not start the updated build: %s", exc)
                 self._notify(self._t("新版本已安装，但无法自动启动：{error}。请手动重新打开程序。", error=exc), "Kiro IP Guard")
@@ -316,17 +344,24 @@ class TrayApplication:
             webbrowser.open(release.html_url)
 
     def _start_install(self, release: ReleaseInfo) -> None:
-        """Automatic install: show progress in the settings window.
+        """Automatic upgrade: install silently in the background, no window.
 
-        If a settings window is already open, the user is told to click
-        "Update now" there instead of replacing the executable behind it.
+        Manual updates (Settings -> Update now, tray -> Install update) show the
+        progress window with percentages instead. If a settings window is open,
+        the user is told to click "Update now" there instead of replacing the
+        executable behind it.
         """
         if self._installing:
             return
-        self._launch_settings(install_update=True)
+        process = self._settings_process
+        if process is not None and process.poll() is None:
+            self._notify(self._t("设置窗口已经打开，可在“启动与更新”页点击“立即更新”。"), "Kiro IP Guard")
+            return
+        self._start_silent_install(release)
 
     def _start_silent_install(self, release: ReleaseInfo) -> None:
-        """Fallback when the progress window cannot be started."""
+        """Background install without a window (automatic upgrades, and the fallback
+        when the progress window cannot be started)."""
         if self._installing:
             return
         self._installing = True
@@ -338,19 +373,9 @@ class TrayApplication:
         ).start()
 
     def _install_worker(self, release: ReleaseInfo) -> None:
-        messages = {
-            "download": "正在下载新版本 v{version}……",
-            "verify": "正在校验新版本 v{version}……",
-            "install": "正在安装新版本 v{version}……",
-        }
-
-        def progress(stage: str) -> None:
-            text = messages.get(stage)
-            if text:
-                self._notify(self._t(text, version=release.version), "Kiro IP Guard")
-
+        # Silent: no notification per stage, only when the new version is about to start.
         try:
-            target = install_release(release, __version__, progress=progress)
+            target = install_release(release, __version__)
         except Exception as exc:
             LOG.warning("Update installation failed: %s", exc)
             self._notify(
@@ -364,15 +389,22 @@ class TrayApplication:
                 LOG.debug("Tray menu update failed", exc_info=True)
             return
 
+        installer = uses_installer(target)
         self._notify(
-            self._t("已安装 v{version}，正在重启……", version=release.version),
+            self._t("正在后台静默升级到 v{version}，完成后自动重启。", version=release.version)
+            if installer
+            else self._t("已安装 v{version}，正在重启……", version=release.version),
             "Kiro IP Guard",
         )
         self._update_stop_event.set()
         self.service.stop()
         self._close_settings_window()
+        if installer:
+            # Setup.exe closes this process, upgrades in place and starts the new version.
+            self.icon.stop()
+            return
         try:
-            launch_installed(target)
+            launch_installed(target, arguments=["--after-update"])
         except Exception as exc:
             LOG.warning("Could not start the updated build: %s", exc)
             self._notify(

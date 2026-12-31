@@ -7,8 +7,17 @@ import subprocess
 import sys
 from pathlib import Path
 
+try:  # Windows only
+    import winreg
+except ImportError:  # pragma: no cover - macOS / Linux
+    winreg = None  # type: ignore[assignment]
+
 AUTOSTART_NAME = "KiroIPGuard"
 LAUNCH_AGENT_ID = "com.local.kiro-ip-guard"
+WINDOWS_RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+WINDOWS_RUN_LOCATION = rf"HKCU\{WINDOWS_RUN_KEY}\{AUTOSTART_NAME}"
+# Started at login the app stays silently in the tray; a manual start opens the window.
+AUTOSTART_FLAG = "--autostart"
 
 
 def _launch_command(config_path: Path) -> list[str]:
@@ -18,8 +27,8 @@ def _launch_command(config_path: Path) -> list[str]:
         if pythonw.exists():
             executable = pythonw
     if getattr(sys, "frozen", False):
-        return [str(executable), "--config", str(config_path)]
-    return [str(executable), "-m", "ip_guard", "--config", str(config_path)]
+        return [str(executable), AUTOSTART_FLAG, "--config", str(config_path)]
+    return [str(executable), "-m", "ip_guard", AUTOSTART_FLAG, "--config", str(config_path)]
 
 
 def _working_directory() -> Path:
@@ -28,7 +37,42 @@ def _working_directory() -> Path:
     return Path(__file__).resolve().parents[1]
 
 
+def _uses_run_key(system: str) -> bool:
+    """The packaged Windows build starts from the per-user Run key: no console window flashes at login,
+    and it is the same entry the installer writes when "开机自动启动" is ticked."""
+    return system == "Windows" and bool(getattr(sys, "frozen", False))
+
+
+def _read_run_value() -> str | None:
+    if winreg is None:
+        return None
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, WINDOWS_RUN_KEY) as key:
+            value, _kind = winreg.QueryValueEx(key, AUTOSTART_NAME)
+    except OSError:
+        return None
+    return str(value)
+
+
+def _write_run_value(command: str) -> None:
+    if winreg is None:
+        raise RuntimeError("当前系统没有 Windows 注册表")
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, WINDOWS_RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
+        winreg.SetValueEx(key, AUTOSTART_NAME, 0, winreg.REG_SZ, command)
+
+
+def _delete_run_value() -> None:
+    if winreg is None:
+        return
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, WINDOWS_RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
+            winreg.DeleteValue(key, AUTOSTART_NAME)
+    except OSError:
+        pass
+
+
 def autostart_path(system: str | None = None) -> Path:
+    """The Startup-folder script (Windows source mode, and older packaged versions) or the macOS LaunchAgent."""
     system = system or platform.system()
     if system == "Windows":
         appdata = Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming"))
@@ -39,13 +83,21 @@ def autostart_path(system: str | None = None) -> Path:
 
 
 def is_autostart_installed() -> bool:
-    return autostart_path().is_file()
+    system = platform.system()
+    if _uses_run_key(system) and _read_run_value() is not None:
+        return True
+    return autostart_path(system).is_file()
 
 
 def install_autostart(config_path: Path) -> Path:
     system = platform.system()
     command = _launch_command(config_path)
     working_dir = _working_directory()
+
+    if _uses_run_key(system):
+        _write_run_value(subprocess.list2cmdline(command))
+        autostart_path(system).unlink(missing_ok=True)  # replaces the Startup script of older versions
+        return Path(WINDOWS_RUN_LOCATION)
 
     if system == "Windows":
         destination = autostart_path(system)
@@ -75,6 +127,10 @@ def install_autostart(config_path: Path) -> Path:
 
 
 def remove_autostart() -> Path:
-    destination = autostart_path()
+    system = platform.system()
+    destination = autostart_path(system)
     destination.unlink(missing_ok=True)
+    if _uses_run_key(system):
+        _delete_run_value()
+        return Path(WINDOWS_RUN_LOCATION)
     return destination

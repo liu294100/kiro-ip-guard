@@ -41,6 +41,18 @@ from .stun import (
 LOG = logging.getLogger("kiro_ip_guard")
 
 DEFAULT_PROVIDERS = (
+    # Cloudflare trace by domain name, not the 1.1.1.1 literal: 1.1.1.1 is blocked or taken over by
+    # local devices on many networks, and proxy rules match domains, as for the Claude route checks.
+    # The JSON APIs after it add a second opinion on the region.
+    "https://www.cloudflare.com/cdn-cgi/trace",
+    "https://cloudflare.com/cdn-cgi/trace",
+    "https://ipinfo.io/json",
+    "https://ip.api.skk.moe/v1/ipinfo-simple",
+    "https://ipwho.is/",
+    "https://ipapi.co/json/",
+)
+# Defaults of v1.8.x and earlier: a config that still has exactly this list gets the new defaults.
+LEGACY_DEFAULT_PROVIDERS = (
     "https://ip.api.skk.moe/v1/ipinfo-simple",
     "https://ipwho.is/",
     "https://ipapi.co/json/",
@@ -56,6 +68,11 @@ DEFAULT_GEO_PROVIDERS = (
 )
 
 DEFAULT_STUN_SERVERS = ("stun.cloudflare.com:3478",)
+# How STUN takes part in the policy decision:
+#   off       queried only on the Results page, for diagnosis
+#   fallback  default: when every HTTPS provider fails, the STUN egress + GeoIP decides instead of "unknown"
+#   always    queried on every check; a non-compliant STUN egress also terminates Kiro
+STUN_MODES = ("off", "fallback", "always")
 
 CONFIG_VERSION = 3
 # Process names guarded before config_version 3. A saved list that still equals
@@ -230,9 +247,10 @@ class GuardConfig:
     claude_route_checks_enabled: bool = True
     providers: list[str] = field(default_factory=lambda: list(DEFAULT_PROVIDERS))
     geo_providers: list[str] = field(default_factory=lambda: list(DEFAULT_GEO_PROVIDERS))
-    # STUN egress checks are off by default. When enabled, every active server
-    # is queried and its mapped address must also satisfy the IP policy.
+    # stun_enabled is the v1.8 switch, kept for old config files: it means stun_mode "always".
     stun_enabled: bool = False
+    # "" = derive from stun_enabled (always / fallback); see STUN_MODES.
+    stun_mode: str = ""
     stun_servers: list[str] = field(default_factory=lambda: list(DEFAULT_STUN_SERVERS))
     stun_active_servers: list[str] = field(default_factory=lambda: list(DEFAULT_STUN_SERVERS))
     # Optional SOCKS5 endpoint for STUN in proxy mode; blank uses the system proxy port.
@@ -321,6 +339,8 @@ class GuardConfig:
         self.geo_providers = [str(value).strip() for value in self.geo_providers if str(value).strip()]
         if not self.providers:
             self.providers = list(DEFAULT_PROVIDERS)
+        if [p for p in self.providers if p not in CLAUDE_ROUTE_PROVIDERS] == list(LEGACY_DEFAULT_PROVIDERS):
+            self.providers = list(DEFAULT_PROVIDERS) + [p for p in self.providers if p in CLAUDE_ROUTE_PROVIDERS]
         if self.claude_route_checks_enabled:
             for provider in CLAUDE_ROUTE_PROVIDERS:
                 if provider not in self.providers:
@@ -331,7 +351,11 @@ class GuardConfig:
             ]
         if not self.providers:
             self.providers = list(DEFAULT_PROVIDERS)
-        self.stun_enabled = bool(self.stun_enabled)
+        mode = str(self.stun_mode or "").strip().lower()
+        if mode not in STUN_MODES:
+            mode = "always" if bool(self.stun_enabled) else "fallback"
+        self.stun_mode = mode
+        self.stun_enabled = mode == "always"
         try:
             servers = [normalize_stun_server(v) for v in self.stun_servers if str(v).strip()]
             active = [normalize_stun_server(v) for v in self.stun_active_servers if str(v).strip()]
@@ -584,6 +608,7 @@ class GeoLookup:
         self._geo_refresh_lock = threading.Lock()
         self._geo_cache: dict[tuple[object, ...], tuple[float, IpInfo]] = {}
         self._stun_socks_endpoint: Optional[tuple[str, int]] = None
+        self.last_failed_providers: list[str] = []
         # Downloads follow the OS proxy when one is set; TUN routes apply either way.
         self.local_db = LocalGeoDatabase(
             data_dir or default_config_dir(),
@@ -745,6 +770,7 @@ class GeoLookup:
 
     def _query_current_ips(self, config: GuardConfig) -> tuple[IpInfo, ...]:
         errors: list[str] = []
+        failed: list[str] = []
         results: dict[int, IpInfo] = {}
         workers = max(1, min(len(config.providers), 8))
         with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="ip-provider") as executor:
@@ -764,7 +790,10 @@ class GeoLookup:
                     results[index] = future.result()
                 except Exception as exc:
                     errors.append(f"{provider}: {exc}")
+                    failed.append(provider)
                     LOG.warning("IP 查询服务失败: %s", errors[-1])
+        # Shown on the results page: which providers gave no answer in the last query.
+        self.last_failed_providers = [p for p in config.providers if p in failed]
         if not results:
             raise RuntimeError("所有 IP 查询服务均失败: " + "; ".join(errors))
         return tuple(results[index] for index in sorted(results))
@@ -1248,7 +1277,13 @@ class GuardService:
         stun_observations: tuple[StunObservation, ...] = ()
         stun_evaluated: list[tuple[IpInfo, PolicyResult]] = []
         stun_unknown = False
-        lookup_stun = getattr(self.lookup, "lookup_stun", None) if config.stun_enabled else None
+        # always: every check; fallback: only when every HTTPS provider failed.
+        stun_fallback = config.stun_mode == "fallback" and lookup_error is not None
+        lookup_stun = (
+            getattr(self.lookup, "lookup_stun", None)
+            if config.stun_mode == "always" or stun_fallback
+            else None
+        )
         if lookup_stun is not None:
             try:
                 stun_observations = tuple(
@@ -1267,7 +1302,9 @@ class GuardService:
                     )
                 )
             # Like HTTP providers, a partial failure is fine; no answer at all is unknown.
-            stun_unknown = not stun_evaluated
+            stun_unknown = config.stun_mode == "always" and not stun_evaluated
+        # The STUN egress (geolocated with the GeoIP database) replaces the failed HTTPS answers.
+        http_unknown = lookup_error is not None and not (stun_fallback and stun_evaluated)
 
         denied = [
             (info, policy) for info, policy in evaluated + stun_evaluated if not policy.compliant
@@ -1276,7 +1313,7 @@ class GuardService:
         clash_unknown = config.clash_required and clash_status.active is None
         if denied or clash_denied:
             compliant: Optional[bool] = False
-        elif lookup_error is not None or clash_unknown or stun_unknown:
+        elif http_unknown or clash_unknown or stun_unknown:
             compliant = None
         else:
             compliant = True
@@ -1323,6 +1360,12 @@ class GuardService:
             primary = (evaluated or stun_evaluated)[0][0]
         if lookup_error is not None:
             parts.append(translate(language, "IP 查询失败: {error}", error=lookup_error))
+            if stun_fallback:
+                parts.append(
+                    translate(language, "已改用 STUN + GeoIP 判断")
+                    if stun_evaluated
+                    else translate(language, "STUN 备用检测也没有结果")
+                )
         if compliant is False:
             parts.append(
                 translate(language, "已终止 {count} 个 Kiro 进程", count=len(killed))

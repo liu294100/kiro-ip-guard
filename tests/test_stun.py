@@ -161,12 +161,21 @@ class StunProtocolTests(unittest.TestCase):
 
 
 class StunConfigTests(unittest.TestCase):
-    def test_defaults_are_cloudflare_and_disabled(self) -> None:
+    def test_defaults_are_cloudflare_and_fallback(self) -> None:
         config = GuardConfig().normalized()
         self.assertFalse(config.stun_enabled)
+        self.assertEqual("fallback", config.stun_mode)
         self.assertEqual(["stun.cloudflare.com:3478"], config.stun_servers)
         self.assertEqual(["stun.cloudflare.com:3478"], config.stun_active_servers)
         self.assertEqual("", config.stun_socks_proxy)
+
+    def test_legacy_stun_enabled_maps_to_mode(self) -> None:
+        self.assertEqual("always", GuardConfig(stun_enabled=True).normalized().stun_mode)
+        self.assertEqual("fallback", GuardConfig(stun_enabled=False).normalized().stun_mode)
+        off = GuardConfig(stun_enabled=True, stun_mode="off").normalized()
+        self.assertEqual("off", off.stun_mode)
+        self.assertFalse(off.stun_enabled)
+        self.assertTrue(GuardConfig(stun_mode="always").normalized().stun_enabled)
 
     def test_active_servers_are_limited_to_configured_servers(self) -> None:
         config = GuardConfig(
@@ -376,6 +385,65 @@ class StunServiceLookup:
         if isinstance(self.observations, Exception):
             raise self.observations
         return self.observations
+
+
+class FailingHttpStunLookup(StunServiceLookup):
+    """Every HTTPS provider fails; only STUN answers."""
+
+    def lookup_all(self, config: GuardConfig, force_refresh: bool = False) -> tuple[IpInfo, ...]:
+        raise RuntimeError("所有 IP 查询服务均失败: offline")
+
+
+class StunFallbackTests(unittest.TestCase):
+    def _service(self, directory: str, lookup: StunServiceLookup, mode: str, fail_closed: bool = True) -> GuardService:
+        from test_core import FakeClashDetector, FakeTerminator
+
+        path = Path(directory) / "config.json"
+        save_config(path, GuardConfig(clash_required=False, stun_mode=mode, fail_closed=fail_closed))
+        self.terminator = FakeTerminator()
+        return GuardService(
+            path,
+            lookup=lookup,  # type: ignore[arg-type]
+            terminator=self.terminator,  # type: ignore[arg-type]
+            clash_detector=FakeClashDetector(ClashStatus(False)),  # type: ignore[arg-type]
+        )
+
+    def test_fallback_not_used_when_https_works(self) -> None:
+        lookup = StunServiceLookup((StunObservation("s:1", info=IpInfo("1.2.3.4", "CN")),))
+        with tempfile.TemporaryDirectory() as directory:
+            result = self._service(directory, lookup, "fallback").check_once()
+        self.assertEqual(0, lookup.stun_calls)
+        self.assertTrue(result.compliant)
+
+    def test_fallback_decides_compliant_when_https_fails(self) -> None:
+        lookup = FailingHttpStunLookup((StunObservation("stun.cloudflare.com:3478", info=IpInfo("38.181.81.165", "US")),))
+        with tempfile.TemporaryDirectory() as directory:
+            result = self._service(directory, lookup, "fallback").check_once()
+        self.assertEqual(1, lookup.stun_calls)
+        self.assertTrue(result.compliant)
+        self.assertEqual(0, self.terminator.calls)  # fail-closed is not triggered: STUN answered
+        self.assertIn("STUN + GeoIP", result.message)
+
+    def test_fallback_decides_non_compliant_when_https_fails(self) -> None:
+        lookup = FailingHttpStunLookup((StunObservation("stun.cloudflare.com:3478", info=IpInfo("101.204.146.190", "CN")),))
+        with tempfile.TemporaryDirectory() as directory:
+            result = self._service(directory, lookup, "fallback", fail_closed=False).check_once()
+        self.assertFalse(result.compliant)
+        self.assertEqual(1, self.terminator.calls)
+
+    def test_fallback_without_answer_stays_unknown(self) -> None:
+        lookup = FailingHttpStunLookup((StunObservation("stun.cloudflare.com:3478", error="timeout"),))
+        with tempfile.TemporaryDirectory() as directory:
+            result = self._service(directory, lookup, "fallback", fail_closed=False).check_once()
+        self.assertIsNone(result.compliant)
+        self.assertEqual(0, self.terminator.calls)
+
+    def test_off_mode_never_queries(self) -> None:
+        lookup = FailingHttpStunLookup((StunObservation("s:1", info=IpInfo("38.181.81.165", "US")),))
+        with tempfile.TemporaryDirectory() as directory:
+            result = self._service(directory, lookup, "off", fail_closed=False).check_once()
+        self.assertEqual(0, lookup.stun_calls)
+        self.assertIsNone(result.compliant)
 
 
 class StunServiceTests(unittest.TestCase):

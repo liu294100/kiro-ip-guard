@@ -13,7 +13,7 @@ from tkinter import filedialog, messagebox, ttk
 from typing import Mapping
 from urllib.parse import urlparse
 
-from . import __version__
+from . import __version__, features
 from .autostart import install_autostart, is_autostart_installed, remove_autostart
 from .core import (
     DEFAULT_STUN_SERVERS,
@@ -39,14 +39,24 @@ from .geoip_db import (
     validate_database,
 )
 from .stun import normalize_stun_server, parse_socks_proxy
-from .resources import apply_tk_window_icon
+from .resources import (
+    SETTINGS_WINDOW_TITLE_PREFIX,
+    acquire_settings_window,
+    apply_tk_window_icon,
+    focus_window_titled,
+    model_trace_signal,
+    request_model_trace,
+)
+from .theme import COLORS, HeroHeader, SideNav, apply_theme
 from .i18n import SUPPORTED_LANGUAGES, translate
 from .update import (
+    SETTINGS_EXIT_ALREADY_OPEN,
     SETTINGS_EXIT_RESTART_FOR_UPDATE,
     ReleaseInfo,
     can_self_update,
     check_latest_release,
     install_release,
+    uses_installer,
 )
 
 COUNTRY_CODE_PATTERN = re.compile(r"^[A-Za-z]{2}$")
@@ -281,6 +291,7 @@ def config_from_form(values: Mapping[str, object]) -> GuardConfig:
         providers=providers,
         geo_providers=geo_providers,
         stun_enabled=_as_bool(values.get("stun_enabled", False)),
+        stun_mode=str(values.get("stun_mode", "") or "").strip(),
         stun_servers=stun_servers,
         stun_active_servers=stun_active,
         stun_socks_proxy=stun_socks_proxy,
@@ -310,6 +321,7 @@ class SettingsWindow:
             "geoip_update_weekday": tk.StringVar(),
             "geoip_update_week_of_month": tk.StringVar(),
             "stun_enabled": tk.BooleanVar(),
+            "stun_mode": tk.StringVar(),
             "stun_socks_proxy": tk.StringVar(),
             "language": tk.StringVar(),
             "check_updates": tk.BooleanVar(),
@@ -336,15 +348,16 @@ class SettingsWindow:
         apply_tk_window_icon(root)
         screen_width = root.winfo_screenwidth()
         screen_height = root.winfo_screenheight()
-        width = min(940, max(680, screen_width - 80))
-        height = min(900, max(600, screen_height - 60))
+        width = min(1220, max(960, screen_width - 80))
+        height = min(900, max(640, screen_height - 60))
         x = max(0, (screen_width - width) // 2)
         y = max(0, (screen_height - height) // 2)
         root.geometry(f"{width}x{height}+{x}+{y}")
-        root.minsize(min(680, width), min(600, height))
+        root.minsize(min(960, width), min(640, height))
         self._set_native_appearance()
         self._build_ui()
         self._load_into_form(config)
+        self._refresh_header_status()
         self._refresh_autostart_status()
         self._refresh_geoip_status()
         root.protocol("WM_DELETE_WINDOW", self._on_close_request)
@@ -360,6 +373,12 @@ class SettingsWindow:
                 if installed
                 else self._t("当前：手动运行（未开机启动）")
             )
+            header = getattr(self, "header", None)
+            if header is not None:
+                header.set_badge(
+                    self._t("开机启动：已开启") if installed else self._t("开机启动：未开启"),
+                    COLORS["success"] if installed else COLORS["faint"],
+                )
         except RuntimeError as exc:
             self.autostart_status.set(str(exc))
 
@@ -380,62 +399,190 @@ class SettingsWindow:
             messagebox.showerror(self._t("无法关闭开机启动"), str(exc), parent=self.root)
 
     def _set_native_appearance(self) -> None:
-        style = ttk.Style(self.root)
-        available = style.theme_names()
-        for preferred in ("vista", "aqua", "clam"):
-            if preferred in available:
-                style.theme_use(preferred)
-                break
+        # Neon dark theme with a CJK UI font (Microsoft YaHei UI / PingFang SC) for crisp Chinese text.
+        self.fonts = apply_theme(self.root)
 
     def _build_ui(self) -> None:
-        outer = ttk.Frame(self.root, padding=14)
+        outer = ttk.Frame(self.root, padding=(16, 14, 16, 14))
         outer.pack(fill="both", expand=True)
         outer.columnconfigure(0, weight=1)
-        outer.rowconfigure(2, weight=1)
+        outer.rowconfigure(1, weight=1)
 
-        ttk.Label(
+        self.header = HeroHeader(
             outer,
-            text=f"Kiro IP Guard v{__version__}",
-            font=("TkDefaultFont", 16, "bold"),
-        ).grid(row=0, column=0, sticky="w")
-        ttk.Label(
-            outer,
-            text=self._t("修改地区策略和后台监控参数。保存后，正在运行的托盘程序会自动应用。"),
-        ).grid(row=1, column=0, sticky="w", pady=(2, 10))
+            title="Kiro IP Guard",
+            version=f"v{__version__}",
+            subtitle=self._t("公网 IP 地区守护 + Kiro / Claude Code / Codex 配置管理。保存后，正在运行的托盘程序会自动应用。"),
+            fonts=self.fonts,
+        )
+        self.header.grid(row=0, column=0, sticky="ew", pady=(0, 14))
+        self.vars["enabled"].trace_add("write", lambda *_: self._refresh_header_status())
 
-        notebook = ttk.Notebook(outer)
-        notebook.grid(row=2, column=0, sticky="nsew")
-        basic_page = ttk.Frame(notebook, padding=(4, 8, 4, 4))
-        startup = ttk.Frame(notebook, padding=14)
-        advanced_page = ttk.Frame(notebook, padding=(4, 8, 4, 4))
-        results = ttk.Frame(notebook, padding=14)
-        notebook.add(basic_page, text=self._t("策略与监控"))
-        notebook.add(startup, text=self._t("启动与更新"))
-        self._notebook, self._startup_tab = notebook, startup
-        notebook.add(advanced_page, text=self._t("查询源"))
-        notebook.add(results, text=self._t("检测结果"))
-        basic_scroller = ScrollableFrame(basic_page)
-        basic_scroller.pack(fill="both", expand=True)
-        self._build_basic_tab(basic_scroller.content)
-        self._build_startup_tab(startup)
-        advanced_scroller = ScrollableFrame(advanced_page)
-        advanced_scroller.pack(fill="both", expand=True)
-        self._build_advanced_tab(advanced_scroller.content)
-        self._build_results_tab(results)
+        body = ttk.Frame(outer)
+        body.grid(row=1, column=0, sticky="nsew")
+        body.columnconfigure(1, weight=1)
+        body.rowconfigure(0, weight=1)
+        sidebar = ttk.Frame(body)
+        sidebar.grid(row=0, column=0, sticky="ns", padx=(0, 14))
+        sidebar.rowconfigure(0, weight=1)
+        menu = ScrollableFrame(sidebar)
+        menu.grid(row=0, column=0, sticky="nsew")
+        menu.canvas.configure(width=SideNav.WIDTH)
+        menu.content.configure(padding=0)
+        self._menu_canvas = menu.canvas
+        self.nav = SideNav(menu.content, fonts=self.fonts, on_select=self._show_page)
+        self.nav.pack(fill="both", expand=True)
+        self._page_host = ttk.Frame(body)
+        self._page_host.grid(row=0, column=1, sticky="nsew")
+        self._page_host.columnconfigure(0, weight=1)
+        self._page_host.rowconfigure(0, weight=1)
+        self._pages: dict[str, tuple[ttk.Frame, ttk.Frame]] = {}
+        self._current_page = ""
 
-        ttk.Separator(outer).grid(row=3, column=0, sticky="ew", pady=(12, 8))
-        ttk.Label(outer, textvariable=self.status, wraplength=820).grid(
-            row=4, column=0, sticky="ew"
+        self._build_basic_tab(self._new_page("policy", scroll=True))
+        self._build_results_tab(self._new_page("results", scroll=False))
+        self._build_advanced_tab(self._new_page("providers", scroll=True))
+        self._build_startup_tab(self._new_page("startup", scroll=True))
+
+        self.nav.section(self._t("IP 守护"))
+        self.nav.item("policy", "◈", self._t("策略与监控"))
+        self.nav.item("results", "◉", self._t("检测结果"))
+        self.nav.item("providers", "◎", self._t("查询源"))
+        self.nav.item("startup", "⚡", self._t("启动与更新"))
+
+        self.ai = None
+        try:
+            from .ai_pages import AIConfigController
+
+            self.ai = AIConfigController(
+                self.root, self.status.set, self._show_page, self.nav.set_badge, language=self.language
+            )
+        except Exception as exc:  # the IP guard pages keep working without the AI tools
+            self.status.set(self._t("AI 配置管理不可用：{error}", error=exc))
+        if self.ai is not None or features.MODEL_TRACE:
+            self.nav.section(self._t("AI 配置"))
+        if self.ai is not None:
+            for key, icon, label in (
+                ("ai_overview", "▦", "总览"),
+                ("ai_project", "▤", "项目配置"),
+                ("ai_global", "◇", "全局配置"),
+                ("ai_problems", "▲", "问题检查"),
+                ("ai_migrate", "⇄", "迁移到 Kiro"),
+                ("ai_hub", "⬢", "MCP Hub"),
+                ("ai_history", "↺", "修改记录"),
+                ("ai_settings", "☰", "扫描设置"),
+            ):
+                self._new_page(key, scroll=False)
+                self.nav.item(key, icon, self._t(label))
+        self._model_page = None
+        if features.MODEL_TRACE:
+            self._new_page("tool_modeltrace", scroll=False)
+            self.nav.item("tool_modeltrace", "⌖", self._t("模型检测"))
+        self.nav.footer(self._t("Kiro IP Guard v{version}\n开机自启时静默驻留托盘；左键托盘图标打开本界面。", version=__version__))
+
+        from . import feedback
+
+        self._pinned_nav = SideNav(sidebar, fonts=self.fonts, on_select=self._show_page)
+        self._pinned_nav.grid(row=1, column=0, sticky="ew")
+        self._pinned_nav.item("tool_feedback", "✉", self._t("反馈意见"))
+        feedback.build(self._new_page("tool_feedback", scroll=True), self._t, self.status.set)
+
+        status_bar = ttk.Frame(outer, style="StatusBar.TFrame")
+        status_bar.grid(row=2, column=0, sticky="ew", pady=(14, 0))
+        status_bar.columnconfigure(1, weight=1)
+        tk.Frame(status_bar, width=3, background=COLORS["accent"]).grid(row=0, column=0, sticky="ns")
+        ttk.Label(status_bar, textvariable=self.status, style="StatusBar.TLabel", wraplength=1000).grid(
+            row=0, column=1, sticky="ew"
         )
 
         buttons = ttk.Frame(outer)
-        buttons.grid(row=5, column=0, sticky="ew", pady=(10, 0))
-        ttk.Button(buttons, text=self._t("恢复默认值"), command=self._reset_defaults).pack(side="left")
+        buttons.grid(row=3, column=0, sticky="ew", pady=(12, 0))
+        self._guard_buttons = buttons
+        ttk.Button(buttons, text=self._t("恢复默认值"), style="Ghost.TButton", command=self._reset_defaults).pack(side="left")
         ttk.Button(buttons, text=self._t("取消"), command=self._on_close_request).pack(side="right")
-        ttk.Button(buttons, text=self._t("保存并关闭"), command=lambda: self._save(True)).pack(
+        ttk.Button(buttons, text=self._t("保存并关闭"), style="Accent.TButton", command=lambda: self._save(True)).pack(
             side="right", padx=8
         )
         ttk.Button(buttons, text=self._t("保存"), command=lambda: self._save(False)).pack(side="right")
+        self._show_page("policy")
+
+    def _new_page(self, key: str, scroll: bool) -> ttk.Frame:
+        frame = ttk.Frame(self._page_host)
+        frame.grid(row=0, column=0, sticky="nsew")
+        if scroll:
+            scroller = ScrollableFrame(frame)
+            scroller.pack(fill="both", expand=True)
+            content = scroller.content
+        else:
+            content = ttk.Frame(frame, padding=(2, 2, 6, 2))
+            content.pack(fill="both", expand=True)
+        self._pages[key] = (frame, content)
+        return content
+
+    def _show_page(self, key: str) -> None:
+        if key not in self._pages:
+            return
+        frame, content = self._pages[key]
+        if key == "tool_modeltrace" and self._model_page is None:
+            from .model_trace import ModelTracePage
+
+            def page_status(message: str) -> None:
+                if self._current_page == key:
+                    self.status.set(message)
+
+            self._model_page = ModelTracePage(content, self._t, page_status, self.config_path.parent / "modeltrace",
+                                              bool(self.vars["check_updates"].get()))
+        if key.startswith("ai_") and self.ai is not None and key not in self.ai.pages:
+            try:
+                self.ai.build(key, content)
+            except Exception as exc:
+                self.status.set(self._t("AI 配置管理不可用：{error}", error=exc))
+                return
+        frame.tkraise()
+        self.nav.select(key)
+        self._pinned_nav.select(key)
+        self._current_page = key
+        if key.startswith(("ai_", "tool_")):
+            self._guard_buttons.grid_remove()
+            if key.startswith("ai_") and self.ai is not None:
+                self.ai.shown(key)
+        else:
+            self._guard_buttons.grid()
+
+    def show_model_trace(self) -> None:
+        if "tool_modeltrace" not in self._pages:
+            return
+        self._show_page("tool_modeltrace")
+        self._menu_canvas.yview_moveto(1)
+        self.root.deiconify()
+        self.root.lift()
+
+    def watch_model_trace_requests(self) -> None:
+        # The tray and the single settings window are separate processes. Only
+        # consume an empty, short-lived directory, never arbitrary commands.
+        signal = model_trace_signal(self.config_path)
+        try:
+            age = time.time() - signal.stat().st_mtime
+            signal.rmdir()
+        except OSError:
+            pass
+        else:
+            if age < 30 and not self.installing_update:
+                self.show_model_trace()
+        self.root.after(500, self.watch_model_trace_requests)
+
+    def _refresh_header_status(self) -> None:
+        header = getattr(self, "header", None)
+        if header is None:
+            return
+        try:
+            enabled = bool(self.vars["enabled"].get())
+        except tk.TclError:
+            enabled = False
+        if enabled:
+            header.set_status(self._t("后台监控已开启"), COLORS["success"])
+        else:
+            header.set_status(self._t("后台监控已关闭"), COLORS["warning"])
 
     def _build_basic_tab(self, parent: ttk.Frame) -> None:
         parent.columnconfigure(1, weight=1)
@@ -559,7 +706,7 @@ class SettingsWindow:
         ttk.Label(
             language_frame,
             text=self._t("保存后重新打开窗口和托盘菜单即可应用语言。"),
-            foreground="#666666",
+            style="Hint.TLabel",
         ).pack(side="left", padx=(18, 0))
 
         status_frame = ttk.LabelFrame(parent, text=self._t("用户级开机启动"), padding=12)
@@ -567,17 +714,17 @@ class SettingsWindow:
         ttk.Label(status_frame, textvariable=self.autostart_status).pack(anchor="w", pady=(0, 12))
         actions = ttk.Frame(status_frame)
         actions.pack(fill="x")
-        ttk.Button(actions, text=self._t("开启开机启动"), command=self._install_autostart).pack(side="left")
+        ttk.Button(actions, text=self._t("开启开机启动"), style="Accent.TButton", command=self._install_autostart).pack(side="left")
         ttk.Button(actions, text=self._t("关闭开机启动"), command=self._remove_autostart).pack(
             side="left", padx=8
         )
         ttk.Label(
             status_frame,
             text=self._t(
-                "源码模式会记录当前虚拟环境；onefile 或 macOS App 模式会记录当前可执行文件。移动程序位置后，请重新开启一次开机启动。"
+                "安装版在安装时默认勾选“开机自动启动”，登录后静默驻留托盘；手动打开程序时显示本界面。源码模式会记录当前虚拟环境，便携版会记录当前可执行文件位置，移动程序后请重新开启一次。"
             ),
             wraplength=760,
-            foreground="#666666",
+            style="Hint.TLabel",
         ).pack(anchor="w", pady=(12, 0))
 
         update_frame = ttk.LabelFrame(parent, text=self._t("软件更新"), padding=12)
@@ -597,6 +744,7 @@ class SettingsWindow:
         self.check_update_button = ttk.Button(
             update_actions,
             text=self._t("检查更新"),
+            style="Accent.TButton",
             command=self._check_for_updates,
         )
         self.check_update_button.pack(side="left")
@@ -617,8 +765,8 @@ class SettingsWindow:
             variable=self.update_progress_value,
         )
         self.update_progress_text = tk.StringVar(value="")
-        self.update_progress_label = ttk.Label(update_frame, textvariable=self.update_progress_text, foreground="#555555")
-        ttk.Label(update_frame, textvariable=self.update_status, foreground="#555555").pack(
+        self.update_progress_label = ttk.Label(update_frame, textvariable=self.update_progress_text, style="Muted.TLabel")
+        ttk.Label(update_frame, textvariable=self.update_status, style="Muted.TLabel").pack(
             anchor="w", pady=(8, 0)
         )
         self._update_frame = update_frame
@@ -708,11 +856,15 @@ class SettingsWindow:
             except (tk.TclError, RuntimeError):
                 pass
 
+        installer = uses_installer()
+
         def on_stage(stage: str) -> None:
             texts = {
                 "download": self._t("正在下载安装包……"),
                 "verify": self._t("正在校验 SHA-256……"),
-                "install": self._t("正在替换程序文件……"),
+                "install": self._t("正在静默安装新版本，完成后自动重启……")
+                if installer
+                else self._t("正在替换程序文件……"),
             }
 
             def apply() -> None:
@@ -771,15 +923,20 @@ class SettingsWindow:
             self.update_status.set(self._t("更新失败：{error}。可重试或打开下载页手动更新。", error=error))
             return
         self.update_progress_value.set(100.0)
-        self.update_progress_text.set(self._t("已安装 v{version}，正在重启……", version=release.version))
-        self.update_status.set(self._t("已安装 v{version}，正在重启……", version=release.version))
+        done = (
+            self._t("安装程序已在后台静默升级到 v{version}，完成后自动重启……", version=release.version)
+            if uses_installer()
+            else self._t("已安装 v{version}，正在重启……", version=release.version)
+        )
+        self.update_progress_text.set(done)
+        self.update_status.set(done)
         # The tray process restarts into the new build when it sees this code.
         self.root.after(800, lambda: self._exit_for_update())
 
     def start_update_from_tray(self) -> None:
         """Opened by the tray to install an update: show the update tab, check, then install."""
         try:
-            self._notebook.select(self._startup_tab)
+            self._show_page("startup")
         except (AttributeError, tk.TclError):
             pass
         self.update_status.set(self._t("正在检查 GitHub Releases……"))
@@ -895,18 +1052,21 @@ class SettingsWindow:
         frame = ttk.LabelFrame(parent, text=self._t("STUN 出口检测"), padding=8)
         frame.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(10, 0))
         frame.columnconfigure(1, weight=1)
-        ttk.Checkbutton(
-            frame,
-            text=self._t("STUN 出口参与策略判断（默认关闭；开启后 STUN 出口不合规也会终止 Kiro）"),
-            variable=self.vars["stun_enabled"],
-        ).grid(row=0, column=0, columnspan=2, sticky="w")
+        modes = ttk.Frame(frame)
+        modes.grid(row=0, column=0, columnspan=2, sticky="w")
+        for value, label in (
+            ("fallback", "备用（推荐）：网页查询源全部失败时，用 STUN 出口 + GeoIP 库判断地区，避免误判为无法确认"),
+            ("always", "参与判断：每次都查，STUN 出口不合规也会终止 Kiro"),
+            ("off", "关闭：只在「检测结果」页显示，不参与判断"),
+        ):
+            ttk.Radiobutton(modes, text=self._t(label), value=value, variable=self.vars["stun_mode"]).pack(anchor="w")
         ttk.Label(
             frame,
             text=self._t(
                 "与原有检查共用同一套代理检测（上方“代理工具进程名”“常用监听端口”和“要求系统代理或 TUN/VPN 已实际启用”）：系统代理启用时经代理的 SOCKS5 UDP 转发，否则直接发送 UDP（TUN 规则仍生效）。关闭时“检测结果”页仍会显示 STUN 结果，仅供诊断。"
             ),
             wraplength=760,
-            foreground="#666666",
+            style="Hint.TLabel",
         ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 4))
         self._text(
             frame,
@@ -929,7 +1089,7 @@ class SettingsWindow:
         ttk.Label(
             box,
             text=self._t("点击选中或取消；可同时选中多个，每个都会单独检测"),
-            foreground="#666666",
+            style="Hint.TLabel",
         ).grid(row=1, column=0, sticky="w", pady=(2, 0))
         self._entry(
             frame,
@@ -1005,9 +1165,9 @@ class SettingsWindow:
                 path=self.geo_lookup.local_db.managed_path,
             ),
             wraplength=760,
-            foreground="#666666",
+            style="Hint.TLabel",
         ).grid(row=4, column=0, columnspan=3, sticky="w", pady=(6, 0))
-        ttk.Label(frame, textvariable=self.geoip_status, foreground="#555555", wraplength=760).grid(
+        ttk.Label(frame, textvariable=self.geoip_status, style="Muted.TLabel", wraplength=760).grid(
             row=5, column=0, columnspan=3, sticky="w", pady=(6, 0)
         )
         self.vars["geoip_db_path"].trace_add("write", lambda *_: self._refresh_geoip_status())
@@ -1053,7 +1213,7 @@ class SettingsWindow:
         ttk.Label(box, text=self._t("（HH:MM，本机时间）")).grid(row=1, column=5, rowspan=2, sticky="w", padx=(4, 0))
 
         self.geoip_schedule_status = tk.StringVar()
-        ttk.Label(frame, textvariable=self.geoip_schedule_status, foreground="#555555", wraplength=760).grid(
+        ttk.Label(frame, textvariable=self.geoip_schedule_status, style="Muted.TLabel", wraplength=760).grid(
             row=row + 1, column=0, columnspan=3, sticky="w", pady=(6, 0)
         )
         for key in (
@@ -1202,14 +1362,15 @@ class SettingsWindow:
         ttk.Button(
             actions,
             text=self._t("检测当前出口（不终止进程）"),
+            style="Accent.TButton",
             command=self._test_ip,
         ).pack(side="left")
         ttk.Label(actions, textvariable=self.last_checked).pack(side="right")
         ttk.Label(
-            parent, textvariable=self.proxy_status, foreground="#555555", wraplength=800
+            parent, textvariable=self.proxy_status, style="Muted.TLabel", wraplength=800
         ).pack(anchor="w", pady=(0, 4))
         ttk.Label(
-            parent, textvariable=self.geoip_result_status, foreground="#555555", wraplength=800
+            parent, textvariable=self.geoip_result_status, style="Muted.TLabel", wraplength=800
         ).pack(anchor="w", pady=(0, 8))
 
         columns = ("source", "method", "ip", "source_country", "geo_country", "geo_source", "state")
@@ -1227,10 +1388,10 @@ class SettingsWindow:
             "source": 150,
             "method": 150,
             "ip": 120,
-            "source_country": 70,
-            "geo_country": 70,
+            "source_country": 96,
+            "geo_country": 96,
             "geo_source": 170,
-            "state": 90,
+            "state": 150,
         }
         for column in columns:
             self.result_tree.heading(column, text=headings[column])
@@ -1259,7 +1420,7 @@ class SettingsWindow:
         frame.columnconfigure(0, weight=1)
         ttk.Entry(frame, textvariable=self.vars[key]).grid(row=0, column=0, sticky="ew")
         if hint:
-            ttk.Label(frame, text=hint, foreground="#666666").grid(row=1, column=0, sticky="w", pady=(2, 0))
+            ttk.Label(frame, text=hint, style="Hint.TLabel").grid(row=1, column=0, sticky="w", pady=(2, 0))
 
     def _text(
         self,
@@ -1279,7 +1440,7 @@ class SettingsWindow:
         scrollbar = ttk.Scrollbar(frame, orient="vertical", command=text.yview)
         scrollbar.grid(row=0, column=1, sticky="ns")
         text.configure(yscrollcommand=scrollbar.set)
-        ttk.Label(frame, text=hint, foreground="#666666").grid(row=1, column=0, sticky="w", pady=(2, 0))
+        ttk.Label(frame, text=hint, style="Hint.TLabel").grid(row=1, column=0, sticky="w", pady=(2, 0))
         self.text_fields[key] = text
 
     def _load_into_form(self, config: GuardConfig) -> None:
@@ -1395,6 +1556,7 @@ class SettingsWindow:
                 else self._t("HTTPS 系统代理")
             )
             http_error: Exception | None = None
+            self.geo_lookup.last_failed_providers = []
             try:
                 for info in self.geo_lookup.lookup_all(config, force_refresh=True):
                     state = state_of(info)
@@ -1403,7 +1565,9 @@ class SettingsWindow:
             except Exception as exc:
                 http_error = exc
 
-            # STUN is always shown here for diagnosis; it only counts when enabled.
+            # STUN is always shown here for diagnosis. It counts in "always" mode, and in
+            # "fallback" mode when every HTTPS provider failed (as in the background check).
+            stun_counts = config.stun_mode == "always" or (config.stun_mode == "fallback" and http_error is not None)
             try:
                 observations = self.geo_lookup.lookup_stun(
                     config, force_refresh=True, clash_status=clash_status
@@ -1420,18 +1584,29 @@ class SettingsWindow:
                 if observation.ok and observation.info is not None:
                     state = state_of(observation.info)
                     tag = state
-                    if not config.stun_enabled:
-                        state = self._t("{state}（仅显示）", state=state)
+                    if not stun_counts:
+                        state = self._t(
+                            "{state}（备用）" if config.stun_mode == "fallback" else "{state}（仅显示）",
+                            state=state,
+                        )
                     rows.append((self._result_row(observation.info, method, state), tag))
                 else:
                     tag = unknown_state
                     ip = observation.info.ip if observation.info is not None else "-"
                     values = (observation.server, method, ip, "-", "-", observation.error, self._t("失败"))
                     rows.append((values, tag))
-                if config.stun_enabled:
+                if stun_counts:
                     counted.append(tag)
 
-            if http_error is not None:
+            if http_error is not None and stun_counts and counted:
+                message = self._t(
+                    "网页查询源全部失败（{error}），已改用 STUN + GeoIP 判断：{count} 个路径，{failed} 个不合规，{unknown} 个无法确认。",
+                    error=http_error,
+                    count=len(counted),
+                    failed=counted.count(blocked_state),
+                    unknown=counted.count(unknown_state),
+                )
+            elif http_error is not None:
                 message = self._t("测试失败：{error}", error=http_error)
             else:
                 message = self._t(
@@ -1452,8 +1627,18 @@ class SettingsWindow:
                         "以下 IP 的查询源地区与 GeoIP 地区不一致，策略以 GeoIP 为准：{ips}",
                         ips=", ".join(mismatched),
                     )
-            if not config.stun_enabled and observations:
-                message += " " + self._t("STUN 结果仅显示，未参与策略判断。")
+            failed_providers = list(getattr(self.geo_lookup, "last_failed_providers", []) or [])
+            if failed_providers and http_error is None:
+                message += " " + self._t(
+                    "以下查询源这次没有响应（可能被代理规则拦截），可在「查询源」页删除：{hosts}",
+                    hosts=", ".join(urlparse(p).netloc or p for p in failed_providers),
+                )
+            if not stun_counts and observations:
+                message += " " + (
+                    self._t("STUN 为备用检测：网页查询源全部失败时才参与判断。")
+                    if config.stun_mode == "fallback"
+                    else self._t("STUN 结果仅显示，未参与策略判断。")
+                )
             try:
                 self.root.after(
                     0, lambda: self._finish_test(message, rows, proxy_summary, geoip_summary)
@@ -1500,14 +1685,28 @@ class SettingsWindow:
         )
         for item in self.result_tree.get_children():
             self.result_tree.delete(item)
-        for values, tag in rows:
-            self.result_tree.insert("", "end", values=values, tags=(tag,))
-        self.result_tree.tag_configure(self._t("合规"), foreground="#15803d")
-        self.result_tree.tag_configure(self._t("不合规"), foreground="#b91c1c")
-        self.result_tree.tag_configure(self._t("无法确认"), foreground="#b45309")
+        for index, (values, tag) in enumerate(rows):
+            self.result_tree.insert("", "end", values=values, tags=(tag, "odd" if index % 2 else "even"))
+        self.result_tree.tag_configure("odd", background=COLORS["stripe"])
+        self.result_tree.tag_configure(self._t("合规"), foreground=COLORS["success"])
+        self.result_tree.tag_configure(self._t("不合规"), foreground=COLORS["danger"])
+        self.result_tree.tag_configure(self._t("无法确认"), foreground=COLORS["warning"])
+        compliant = [tag for _values, tag in rows]
+        if compliant:
+            if self._t("不合规") in compliant:
+                self.header.set_status(self._t("检测：不合规"), COLORS["danger"])
+            elif self._t("无法确认") in compliant:
+                self.header.set_status(self._t("检测：无法确认"), COLORS["warning"])
+            else:
+                self.header.set_status(self._t("检测：全部合规"), COLORS["success"])
 
 
-def run_settings(config_path: Path, install_update: bool = False) -> int:
+def run_settings(config_path: Path, install_update: bool = False, *, model_trace: bool = False) -> int:
+    if not acquire_settings_window():
+        # One settings window at a time: show the open one instead of a second copy.
+        if not (features.MODEL_TRACE and model_trace and request_model_trace(config_path)):
+            focus_window_titled(SETTINGS_WINDOW_TITLE_PREFIX)
+        return SETTINGS_EXIT_ALREADY_OPEN
     root = tk.Tk()
     try:
         config = load_config(config_path)
@@ -1519,5 +1718,9 @@ def run_settings(config_path: Path, install_update: bool = False) -> int:
     window = SettingsWindow(root, config_path, config)
     if install_update:
         window.start_update_from_tray()
+    elif features.MODEL_TRACE and model_trace:
+        root.after_idle(window.show_model_trace)
+    if features.MODEL_TRACE:
+        root.after(500, window.watch_model_trace_requests)
     root.mainloop()
     return window.exit_code

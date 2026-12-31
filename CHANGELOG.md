@@ -1,4 +1,55 @@
 # Changelog
+## v1.9.0
+### Windows installer (Setup.exe)
+- New `KiroIPGuard-Windows-x64-Setup-v1.9.0.exe`: English and Simplified Chinese (picked from the system language), dark wizard, installs for the current user without administrator rights; self-update keeps working.
+- **"Start automatically when I sign in" is ticked by default**: after sign-in the app waits silently in the system tray. A desktop shortcut is offered too.
+- Start menu entries **Kiro IP Guard** and **Kiro IP Guard Settings**. Uninstalling closes the app, removes autostart and asks whether to delete the configuration and logs.
+- `release.bat` builds the installer as step 3 (and installs Inno Setup 6 for the current user when it is missing). GitHub Releases publish the installer, and `SHA256SUMS` covers it.
+
+### Start-up
+- Opening the app by hand (first start after install, a shortcut) shows the window and guards from the tray; autostart (`--autostart`) stays silently in the tray.
+- Opening the app while the tray is running shows only the window, never a second tray icon. Left-click the tray icon to open the window.
+- Only one settings window at a time: opening it again brings the open one to the front.
+- The packaged build's autostart now uses the per-user `Run` registry key (the same entry the installer writes), so no console window flashes at sign-in. The Startup-folder script of older versions is removed automatically.
+
+### New interface
+- Dark neon theme, Microsoft YaHei UI / PingFang SC fonts for Chinese, animated gradient header with status lamps, dark title bar on Windows 10/11.
+- The scrollable menu groups **IP GUARD** and **AI CONFIG** above a fixed **Feedback** entry. Checkboxes show a tick instead of an X.
+- Feedback explains how to report issues and request features in Chinese and English. After two privacy confirmations, the button opens the GitHub issue list. No data is posted automatically.
+- Every page, including the AI config pages and their notes, is available in English and Chinese.
+- The language follows the system by default (`language: auto`). On Windows the display language is read with `GetUserDefaultUILanguage` instead of the regional format, so English Windows with a Chinese region shows English; macOS uses the first preferred language. The installer also picks its language from the Windows display language.
+
+### AI config manager (kiro-setting-manager built in)
+- Overview, Projects, Global, Problems, MCP Hub, History and Scan settings: view, enable / disable and check the hooks, steering / rules, skills, MCP servers and agents of Kiro, Claude Code and Codex, and migrate legacy `.kiro.hook` files to v1.
+- Shares `~/.kiro/crew/apps/kiro-setting-manager/data` with the KiroCrew app and the `ksm` CLI, so history and undo are the same everywhere. Every write shows a diff first, is backed up and can be undone.
+- macOS builds now include the MCP Hub script.
+
+### Migrate to Kiro
+- Sources: Claude Code, OpenAI Codex, Google Antigravity, GitHub Copilot CLI, DeepSeek Harness, goose, MiMo Code, OpenCode, Pi and any folder; **All** scans every tool found on this computer. The tools need not be installed: only their config files are read, never changed.
+- Rules / prompts, skills, MCP servers, hooks and agents are converted into the project's `.kiro/` or the global `~/.kiro/`. How a rule applies is kept: Claude `paths`, Copilot `applyTo` and Antigravity `trigger: glob` become `fileMatch`, `model_decision` becomes `auto`, `manual` stays manual; Pi prompt templates become manual rules.
+- MCP formats: `mcpServers` / `servers` JSON, Codex TOML, OpenCode / MiMo Code `mcp` (local / remote, JSONC and `{env:NAME}`), goose `config.yaml` extensions, DeepSeek Harness dsh-mcp-client entries in `cordis.patch.yml`. Global migration is MCP-Hub aware.
+- Hooks from Claude Code / Codex and Copilot CLI `.github/hooks/*.json` (bash or powershell, whichever fits this system).
+- Items Kiro already has are marked **Same content** (skipped) or **Different** (**Show diff** compares both; overwrite is optional). Tool names, environment variables, OAuth sign-in and the like are pointed out one by one. File locations follow each tool's documentation and the cc-switch (farion1231/cc-switch) user manual.
+
+### Model check (ModelTrace)
+- **AI CONFIG → Model check** and the tray shortcut now run [ModelTrace](https://github.com/xqy2006/ModelTrace) (MIT, by xqy2006) in the settings window. Three responses are analyzed locally using a bundled fingerprint bank with validated JSON updates. No browser, API key or answer upload.
+- Windows and macOS builds read `build_feat.cfg`. Set `model_trace = false` to omit both entry points, the engine, NumPy and the bank. Enabled by default.
+
+### IP checks
+- Default providers are now `www.cloudflare.com/cdn-cgi/trace`, `cloudflare.com/cdn-cgi/trace` and `ipinfo.io/json`, followed by the previous three. `1.1.1.1` is not used: many networks block it or local devices take it over. Configs still holding the old default list get the new one.
+- The Results page lists providers that did not answer.
+- STUN has three modes: **Fallback** (new default) – when every HTTPS provider fails, the STUN egress + GeoIP (local database first, online providers next) decides instead of "unknown"; **Always** – queried on every check (configs that had "STUN takes part in the policy" ticked become this mode); **Off** – shown on the Results page only.
+
+### Updates
+- Automatic upgrades are now **silent**: no window, one notification before the new version starts.
+- Manual updates (Settings → **Update now**, tray → **Install update**) show **percentage**, speed and time left.
+- A copy installed with Setup.exe downloads the new Setup.exe, verifies its SHA-256 and upgrades in place silently, so the Windows app list, shortcuts, uninstaller and autostart stay in step; it then restarts into the tray. A portable copy still replaces its executable.
+
+### Docs and CI
+- README (English and Chinese) rewritten with screenshots of the English interface for the installer, IP checks, STUN, AI config, migration, MCP Hub and updates (`docs/images/`, demo data, skill / MCP / project names pixelated).
+- `scripts\docs\screenshots.cmd` retakes the settings-window and installer screenshots; the demo environment comes from `scripts/docs/demo_env.py`.
+- CI and release workflows run the unit tests again.
+
 ## v1.8.4
 ### Fix: v1.8.3 crashed on start
 - v1.8.3 stopped right after launch with `ValueError: <bound method TrayApplication._open_settings ...>`. The tray menu library (pystray) only accepts menu handlers with up to two parameters, and the **Open settings…** handler had gained a third one. The handler is back to two parameters; the update window is opened through a separate helper.
