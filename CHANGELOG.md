@@ -1,4 +1,8 @@
 # Changelog
+## v1.9.1
+- Fixed release tests that assumed a Chinese system language. Policy, proxy, STUN and migration checks now specify the language they verify. The Windows proxy test also runs on systems without a Windows registry.
+- Replaced blank History, MCP Hub, migration and diff screenshots with examples from a simulated workspace. The English ModelTrace screenshot shows an offline report for three synthetic responses.
+
 ## v1.9.0
 ### Windows installer (Setup.exe)
 - New `KiroIPGuard-Windows-x64-Setup-v1.9.0.exe`: English and Simplified Chinese (picked from the system language), dark wizard, installs for the current user without administrator rights; self-update keeps working.

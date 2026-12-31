@@ -12,6 +12,7 @@ AI config pages and "Migrate to Kiro" expect.
 from __future__ import annotations
 
 import json
+import random
 import shutil
 import sys
 from pathlib import Path
@@ -98,6 +99,50 @@ def files() -> dict[str, str]:
     f["projects/mobile-app/.agents/skills/release-build/SKILL.md"] = _skill("release-build", "Build a signed release")
     f["projects/mobile-app/.codex/config.toml"] = '[mcp_servers.figma]\nurl = "https://mcp.figma.com/mcp"\n'
     return f
+
+
+def model_answers() -> list[str]:
+    rng = random.Random(66)
+    return [" ".join(str(rng.randint(1, 355)) for _ in range(320)) for _ in range(3)]
+
+
+def hub_view() -> dict:
+    """The real Hub can live outside the demo home and respond on the same port."""
+    rows = [
+        ("files", True, "running", 12, 48, "", "npx -y @modelcontextprotocol/server-filesystem ~/work"),
+        ("fetch", True, "running", 1, 27, "", "uvx mcp-server-fetch"),
+        ("docs", True, "running", 2, 16, "", "npx -y @upstash/context7-mcp"),
+        ("git", True, "stopped", 12, 9, "", "uvx mcp-server-git"),
+        ("time", True, "running", 2, 5, "", "uvx mcp-server-time"),
+        ("notes", True, "", 0, 0, "", "npx -y @modelcontextprotocol/server-memory"),
+        ("issues", False, "", 0, 0, "HTTP server", "https://issues.example.com/mcp"),
+        ("browser", False, "", 0, 0, "Separate browser per session", "npx @playwright/mcp@latest"),
+    ]
+    return {
+        "active": True, "has_all": True, "hub": {"status": "running"}, "port": 18790, "autostart": True,
+        "python": "python.exe", "script": "hub.py",
+        "servers": [dict(name=name, served=served, state=state, tools=tools, calls=calls,
+                         direct_reason=note, command=command)
+                    for name, served, state, tools, calls, note, command in rows],
+    }
+
+
+def history() -> dict:
+    rows = [
+        ("10:42:16", "Migrate 3 items from Claude Code to Kiro", "create", ["steering/claude-global.md", "hooks/claude-settings.json", "agents/reviewer.md"]),
+        ("10:36:02", "Sync MCP Hub configuration", "edit", ["settings/all-mcp.json", "settings/mcp.json"]),
+        ("10:28:45", "Enable the format-on-save hook", "edit", ["hooks/format-on-save.json"]),
+        ("10:21:08", "Update project coding rules", "edit", ["steering/team-style.md"]),
+        ("10:14:32", "Migrate 1 skill from Claude Code to Kiro", "create", ["skills/code-review/SKILL.md"]),
+        ("10:08:25", "Switch MCP servers to Hub mode", "edit", ["settings/all-mcp.json", "settings/mcp.json"]),
+        ("09:52:11", "Disable the format-on-save hook", "edit", ["hooks/format-on-save.json"]),
+        ("09:46:03", "Migrate 1 rule from OpenAI Codex to Kiro", "create", ["steering/codex-global.md"]),
+    ]
+    return {"changes": [
+        {"id": str(i), "at": "2026-12-18 " + stamp, "label": label, "undone": stamp == "09:52:11",
+         "files": [{"op": op, "path": "~/.kiro/" + path} for path in paths]}
+        for i, (stamp, label, op, paths) in enumerate(rows)
+    ]}
 
 
 def paths(target: Path) -> dict[str, Path]:

@@ -160,14 +160,16 @@ class PolicyTests(unittest.TestCase):
         self.assertTrue(result.compliant)
 
     def test_country_outside_allowlist_is_blocked(self) -> None:
-        config = GuardConfig(allowed_country_codes=["US"]).normalized()
-        result = evaluate_policy(IpInfo("1.1.1.1", "AU"), config)
-        self.assertFalse(result.compliant)
-        self.assertIn("不在白名单", result.reason)
+        for language, reason in (("zh-CN", "不在白名单"), ("en", "not in allowlist")):
+            with self.subTest(language=language):
+                config = GuardConfig(language=language, allowed_country_codes=["US"]).normalized()
+                result = evaluate_policy(IpInfo("1.1.1.1", "AU"), config)
+                self.assertFalse(result.compliant)
+                self.assertIn(reason, result.reason)
 
     def test_country_blacklist_takes_precedence(self) -> None:
         config = GuardConfig(
-            allowed_country_codes=["US"], blocked_country_codes=["US"]
+            language="zh-CN", allowed_country_codes=["US"], blocked_country_codes=["US"]
         ).normalized()
         result = evaluate_policy(IpInfo("8.8.8.8", "US"), config)
         self.assertFalse(result.compliant)
@@ -486,6 +488,7 @@ class ProviderTests(unittest.TestCase):
     @patch(
         "urllib.request.getproxies_registry",
         return_value={"https": "http://127.0.0.1:7890"},
+        create=True,  # urllib only defines this attribute on Windows.
     )
     @patch("ip_guard.core.platform.system", return_value="Windows")
     def test_windows_system_proxy_ignores_environment_variables(
@@ -520,6 +523,9 @@ class ProviderTests(unittest.TestCase):
 
 
 class ClashDetectorTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.config = GuardConfig(language="zh-CN").normalized()
+
     def test_no_matching_process_or_proxy_signal_is_inactive(self) -> None:
         detector = ClashDetector()
         with (
@@ -527,7 +533,7 @@ class ClashDetectorTests(unittest.TestCase):
             patch.object(detector, "_system_proxy_endpoints", return_value=()),
             patch.object(detector, "_active_tun_interfaces", return_value=()),
         ):
-            status = detector.detect(GuardConfig().normalized())
+            status = detector.detect(self.config)
         self.assertFalse(status.active)
         self.assertIn("均未启用", status.reason)
 
@@ -539,7 +545,7 @@ class ClashDetectorTests(unittest.TestCase):
             patch.object(detector, "_system_proxy_endpoints", return_value=()),
             patch.object(detector, "_active_tun_interfaces", return_value=()),
         ):
-            status = detector.detect(GuardConfig().normalized())
+            status = detector.detect(self.config)
         self.assertFalse(status.active)
         self.assertEqual((), status.proxy_endpoints)
         self.assertEqual(("127.0.0.1:7890",), status.listening_endpoints)
@@ -553,7 +559,7 @@ class ClashDetectorTests(unittest.TestCase):
             patch.object(detector, "_endpoint_reachable", return_value=True),
             patch.object(detector, "_active_tun_interfaces", return_value=()),
         ):
-            status = detector.detect(GuardConfig().normalized())
+            status = detector.detect(self.config)
         self.assertTrue(status.active)
         self.assertEqual(("127.0.0.1:10808",), status.proxy_endpoints)
         self.assertIn("未匹配到已配置进程名", status.reason)
@@ -566,7 +572,7 @@ class ClashDetectorTests(unittest.TestCase):
             patch.object(detector, "_system_proxy_endpoints", return_value=()),
             patch.object(detector, "_active_tun_interfaces", return_value=()),
         ):
-            status = detector.detect(GuardConfig().normalized())
+            status = detector.detect(self.config)
         self.assertFalse(status.active)
         self.assertIn("均未启用", status.reason)
 
@@ -578,7 +584,7 @@ class ClashDetectorTests(unittest.TestCase):
             patch.object(detector, "_system_proxy_endpoints", return_value=()),
             patch.object(detector, "_active_tun_interfaces", return_value=("Mihomo",)),
         ):
-            status = detector.detect(GuardConfig().normalized())
+            status = detector.detect(self.config)
         self.assertTrue(status.active)
         self.assertEqual(("Mihomo",), status.tun_interfaces)
 
@@ -591,7 +597,7 @@ class ClashDetectorTests(unittest.TestCase):
             patch.object(detector, "_system_proxy_endpoints", return_value=()),
             patch.object(detector, "_active_tun_interfaces", return_value=("Mihomo",)),
         ):
-            status = detector.detect(GuardConfig().normalized())
+            status = detector.detect(self.config)
         self.assertTrue(status.active)
         self.assertEqual(("Mihomo",), status.tun_interfaces)
 
@@ -603,7 +609,7 @@ class ClashDetectorTests(unittest.TestCase):
             patch.object(detector, "_system_proxy_endpoints", return_value=()),
             patch.object(detector, "_active_tun_interfaces", return_value=()),
         ):
-            status = detector.detect(GuardConfig().normalized())
+            status = detector.detect(self.config)
         self.assertIsNone(status.active)
         self.assertIn("无法确认", status.reason)
 
@@ -703,7 +709,7 @@ class ServiceTests(unittest.TestCase):
         path = Path(directory) / "config.json"
         save_config(
             path,
-            GuardConfig(fail_closed=fail_closed, clash_required=clash_required),
+            GuardConfig(language="zh-CN", fail_closed=fail_closed, clash_required=clash_required),
         )
         return path
 

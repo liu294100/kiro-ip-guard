@@ -293,7 +293,7 @@ Windows 和 macOS 共用根目录的 `build_feat.cfg`。`[features]` 下的 `mod
 # Windows：单文件 exe → 便携版 ZIP → Setup.exe（找不到 Inno Setup 6 时自动为当前用户安装）
 release.bat
 # 指定版本
-release.bat 1.9.0
+release.bat 1.9.1
 # 只打安装包
 powershell -File scripts\windows\build-installer.ps1 -InstallInnoSetup
 ```
@@ -314,8 +314,8 @@ README 截图（`docs/images/`，仅 Windows）用 `scripts\docs\screenshots.cmd
 GitHub Actions：`ci.yml` 在 Windows 和 macOS 上编译并运行单元测试；`release.yml` 在推送 `v*` 标签时构建 ZIP 和 `Setup.exe`，生成 `SHA256SUMS` 并发布 GitHub Release。标签必须和 `ip_guard/__init__.py` 里的 `__version__` 一致。
 
 ```bash
-git tag v1.9.0
-git push origin v1.9.0
+git tag v1.9.1
+git push origin v1.9.1
 ```
 
 本地验证：

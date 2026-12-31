@@ -290,9 +290,11 @@ extensions:
         write(self.project / ".kiro" / "steering" / "pi-project-system.md", "already\n")
         cands = cm.plan("pi", self.project, self.home)
         self.assertTrue(cands[0].exists)
-        changes, _c, notes = cm.changes_for(cands, self.project, self.home)
-        self.assertEqual([], changes)
-        self.assertTrue(any("跳过" in n for n in notes))
+        for language, skipped in (("zh-CN", "跳过"), ("en", "Skipped")):
+            with self.subTest(language=language), patch.object(cm, "_LANG", language):
+                changes, _c, notes = cm.changes_for(cands, self.project, self.home)
+                self.assertEqual([], changes)
+                self.assertTrue(any(skipped in n for n in notes), notes)
         changes, _c, _n = cm.changes_for(cands, self.project, self.home, overwrite=True)
         self.assertEqual(1, len(changes))
 

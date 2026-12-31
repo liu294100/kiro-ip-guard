@@ -1,4 +1,5 @@
-git add .github/workflows/ci.yml .github/workflows/release.yml CHANGELOG.md KiroIPGuard.spec README.md README_zh.md assets/installer build_feat.cfg docs/images gitpush.txt installer ip_guard release.bat requirements.txt scripts/docs scripts/macos/build.sh scripts/windows tests
-git commit -m "Bump version to 1.9.0: add AI config management, local ModelTrace, bilingual feedback and Windows installer"
-git tag v1.9.0
-git push --atomic origin main refs/tags/v1.9.0
+git add CHANGELOG.md README.md README_zh.md docs/images/ai-history.png docs/images/ai-mcp-hub.png docs/images/ai-migrate-diff.png docs/images/ai-migrate.png docs/images/tool-model-check.png gitpush.txt ip_guard/__init__.py scripts/docs/capture_ui.py scripts/docs/demo_env.py tests/test_core.py tests/test_crossmigrate.py tests/test_docs_demo.py tests/test_stun.py
+git commit -m "Bump version to 1.9.1: fix locale-dependent tests and refresh demo screenshots"
+git push origin HEAD:refs/heads/main
+git tag v1.9.1
+git push origin refs/tags/v1.9.1

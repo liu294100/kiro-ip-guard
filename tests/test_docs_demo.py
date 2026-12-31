@@ -6,12 +6,25 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from PIL import Image
+
 from ip_guard.aitools import crossmigrate as cm
 
 ROOT = Path(__file__).resolve().parents[1]
 _spec = importlib.util.spec_from_file_location("demo_env", ROOT / "scripts" / "docs" / "demo_env.py")
 demo_env = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(demo_env)  # type: ignore[union-attr]
+
+
+class DocsScreenshotTests(unittest.TestCase):
+    def test_demo_screenshots_are_not_blank_or_clipped(self) -> None:
+        for name in ("ai-history", "ai-mcp-hub", "ai-migrate", "ai-migrate-diff", "tool-model-check"):
+            with self.subTest(name=name), Image.open(ROOT / "docs" / "images" / f"{name}.png") as image:
+                self.assertGreaterEqual(image.width, 560)
+                self.assertGreaterEqual(image.height, 360)
+                rgb = image.convert("RGB")
+                self.assertEqual((0, 0, *rgb.size), rgb.getbbox())
+                self.assertIsNone(rgb.getcolors(64), "Expected a rendered window, not a blank capture")
 
 
 class DocsDemoEnvTests(unittest.TestCase):

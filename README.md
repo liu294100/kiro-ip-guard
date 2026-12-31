@@ -184,7 +184,9 @@ Without the hub, every Kiro / KiroCrew session starts its own copy of every stdi
 
 ## Model check
 
-![Model check](docs/images/tool-model-check.png)
+![Model check report for three simulated responses](docs/images/tool-model-check.png)
+
+*This offline example uses three simulated responses. No model was queried. The result is inconclusive despite a ranked list of candidates.*
 
 **AI CONFIG → Model check** or the tray's **Model check (ModelTrace)** opens the native [ModelTrace](https://github.com/xqy2006/ModelTrace) panel (xqy2006, MIT). No browser or API key is needed. The bundled bank works offline. Responses are neither uploaded nor saved to disk by the app.
 
@@ -268,7 +270,7 @@ chmod +x release.sh scripts/macos/*.sh
 ./release.sh
 ```
 
-README screenshots (`docs/images/`, Windows only) are retaken with `scripts\docs\screenshots.cmd` (`ui`, `installer` or both). The settings window runs against a demo home folder built by `scripts/docs/demo_env.py` – fake projects and documentation IPs, with skill / MCP / project names pixelated – so nothing of the machine that takes them appears. Keep the window visible for about a minute; the installer shots need `release.bat` output and install nothing.
+README screenshots (`docs/images/`, Windows only) are retaken with `scripts\docs\screenshots.cmd` (`ui`, `installer` or both). The settings window runs against a demo home folder built by `scripts/docs/demo_env.py` – fake projects and documentation IPs, with skill / MCP / project names pixelated – so nothing of the machine that takes them appears. Keep the window visible for about a minute; the installer shots need `release.bat` output and install nothing. To retake just the simulated examples, run `python scripts/docs/capture_ui.py --ai-examples` for migration, diff, MCP Hub and history, or `python scripts/docs/capture_ui.py --model-check` for the offline English report.
 
 GitHub Actions: `ci.yml` compiles and runs the unit tests on Windows and macOS. `release.yml` builds the ZIPs and `Setup.exe`, writes `SHA256SUMS` and publishes a GitHub Release when a `v*` tag matching `ip_guard.__version__` is pushed.
 

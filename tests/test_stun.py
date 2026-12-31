@@ -220,7 +220,7 @@ class StunConfigTests(unittest.TestCase):
             proxy_endpoints=("127.0.0.1:10809",),
             listening_endpoints=("127.0.0.1:10808", "127.0.0.1:10809"),
         )
-        candidates = stun_socks_candidates(GuardConfig().normalized(), status)
+        candidates = stun_socks_candidates(GuardConfig(language="zh-CN").normalized(), status)
         self.assertEqual(
             [("127.0.0.1", 10809), ("127.0.0.1", 10808)],
             [endpoint for endpoint, _ in candidates],
@@ -266,6 +266,7 @@ class StunLookupTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.lookup = GeoLookup(Path(directory.name))
         self.config = GuardConfig(
+            language="zh-CN",
             ip_query_network_mode="direct",
             geo_providers=[],
             stun_servers=["stun.cloudflare.com:3478", "stun.l.google.com:19302"],
